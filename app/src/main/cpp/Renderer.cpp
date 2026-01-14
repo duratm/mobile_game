@@ -9,6 +9,7 @@
 #include <ctime>
 #include <queue>
 #include <cmath>
+#include <algorithm>
 
 #include "AndroidOut.h"
 #include "Shader.h"
@@ -78,7 +79,7 @@ void main() {
 }
 )fragment";
 
-static constexpr float kProjectionHalfHeight = 2.f;
+static constexpr float kProjectionHalfHeight = 10.0f;
 static constexpr float kProjectionNearPlane = -1.f;
 static constexpr float kProjectionFarPlane = 1.f;
 
@@ -95,6 +96,17 @@ Renderer::~Renderer() {
         }
         eglTerminate(display_);
         display_ = EGL_NO_DISPLAY;
+    }
+}
+
+int Renderer::getMapCell(int i, int j) const {
+    if (i < 0 || i >= mapWidth_ || j < 0 || j >= mapHeight_) return 1;
+    return mapData_[j * mapWidth_ + i];
+}
+
+void Renderer::setMapCell(int i, int j, int value) {
+    if (i >= 0 && i < mapWidth_ && j >= 0 && j < mapHeight_) {
+        mapData_[j * mapWidth_ + i] = value;
     }
 }
 
@@ -120,37 +132,38 @@ void Renderer::render() {
 
     glClear(GL_COLOR_BUFFER_BIT);
 
-    float aspect = (float)width_ / height_;
-    float worldWidth = 2.0f * kProjectionHalfHeight * aspect;
-    float worldHeight = 2.0f * kProjectionHalfHeight;
+    Vector2 camPos = circlePosition_;
 
     // Draw Map
     shader_->setRotation(0.0f);
-    for (int i = 0; i < MAP_WIDTH; ++i) {
-        for (int j = 0; j < MAP_HEIGHT; ++j) {
-            float x = (i + 0.5f) * cellWidth_ - worldWidth / 2.0f;
-            float y = worldHeight / 2.0f - (j + 0.5f) * cellHeight_;
-            shader_->setOffset(x, y);
+    shader_->setScale(cellSize_, cellSize_);
+    for (int i = 0; i < mapWidth_; ++i) {
+        for (int j = 0; j < mapHeight_; ++j) {
+            int cellType = getMapCell(i, j);
+            if (cellType == 0) continue;
 
-            if (map_[i][j] == 1) { // Wall
+            float worldX = (i - mapWidth_ / 2.0f + 0.5f) * cellSize_;
+            float worldY = (mapHeight_ / 2.0f - j - 0.5f) * cellSize_;
+            
+            shader_->setOffset(worldX - camPos.x, worldY - camPos.y);
+
+            if (cellType == 1) { // Wall
                 shader_->setIsCircle(false);
                 shader_->setColor(0.15f, 0.15f, 0.15f, 1.0f);
-                shader_->setScale(cellSize_, cellSize_);
                 shader_->drawModel(*wallModel_);
-            } else if (map_[i][j] == 2) { // Portal
+            } else if (cellType == 2) { // Portal
                 shader_->setIsCircle(true);
                 shader_->setColor(0.0f, 1.0f, 1.0f, 0.8f);
-                shader_->setScale(cellSize_, cellSize_);
                 shader_->drawModel(*portalModel_);
-            } else if (map_[i][j] == 3) { // Coin
+            } else if (cellType == 3) { // Coin
                 shader_->setIsCircle(true);
-                shader_->setColor(1.0f, 0.84f, 0.0f, 1.0f); // Gold
+                shader_->setColor(1.0f, 0.84f, 0.0f, 1.0f);
                 shader_->setScale(cellSize_ * 0.6f, cellSize_ * 0.6f);
                 shader_->drawModel(*coinModel_);
-            } else if (map_[i][j] == 4) { // Red Portal (BOSS)
+                shader_->setScale(cellSize_, cellSize_);
+            } else if (cellType == 4) { // Red Portal
                 shader_->setIsCircle(true);
                 shader_->setColor(1.0f, 0.0f, 0.0f, 0.8f);
-                shader_->setScale(cellSize_, cellSize_);
                 shader_->drawModel(*portalModel_);
             }
         }
@@ -159,11 +172,11 @@ void Renderer::render() {
     // Draw Projectiles
     shader_->setIsCircle(true);
     shader_->setColor(1.0f, 1.0f, 0.0f, 1.0f); 
-    shader_->setScale(0.03f, 0.03f);
+    shader_->setScale(0.2f, 0.2f);
     shader_->setRotation(0.0f);
     for (const auto& p : projectiles_) {
         if (p.active) {
-            shader_->setOffset(p.position.x, p.position.y);
+            shader_->setOffset(p.position.x - camPos.x, p.position.y - camPos.y);
             shader_->drawModel(*projectileModel_);
         }
     }
@@ -173,18 +186,26 @@ void Renderer::render() {
         if (enemy.active) {
             shader_->setIsCircle(false);
             shader_->setColor(1.0f, 0.0f, 0.0f, 1.0f); 
-            float s = enemy.isBoss ? cellSize_ * 3.0f : cellSize_ * 1.5f;
+            float s = enemy.isBoss ? cellSize_ * 2.0f : cellSize_ * 0.8f;
             shader_->setScale(s, s);
             shader_->setRotation(0.0f);
-            shader_->setOffset(enemy.position.x, enemy.position.y);
+            shader_->setOffset(enemy.position.x - camPos.x, enemy.position.y - camPos.y);
             shader_->drawModel(*enemyModel_);
         }
     }
 
+    // Draw Player
+    shader_->setIsCircle(false);
+    shader_->setColor(playerColor_.r, playerColor_.g, playerColor_.b, playerColor_.a);
+    shader_->setOffset(0.0f, 0.0f); 
+    shader_->setScale(1.0f, 1.0f);
+    shader_->setRotation(playerRotation_);
+    shader_->drawModel(*playerModel_);
+
     // Draw Joystick
     if (joystickActive_) {
         shader_->setIsCircle(true);
-        shader_->setScale(1.0f, 1.0f);
+        shader_->setScale(2.0f, 2.0f);
         shader_->setRotation(0.0f);
         shader_->setColor(0.0f, 0.0f, 0.0f, 0.3f);
         shader_->setOffset(joystickCenter_.x, joystickCenter_.y);
@@ -193,14 +214,6 @@ void Renderer::render() {
         shader_->setOffset(joystickCenter_.x + joystickStick_.x, joystickCenter_.y + joystickStick_.y);
         shader_->drawModel(*joystickStickModel_);
     }
-
-    // Draw Player
-    shader_->setIsCircle(false);
-    shader_->setColor(playerColor_.r, playerColor_.g, playerColor_.b, playerColor_.a);
-    shader_->setOffset(circlePosition_.x, circlePosition_.y);
-    shader_->setScale(1.0f, 1.0f);
-    shader_->setRotation(playerRotation_);
-    shader_->drawModel(*playerModel_);
 
     auto swapResult = eglSwapBuffers(display_, surface_);
     assert(swapResult == EGL_TRUE);
@@ -257,6 +270,8 @@ void Renderer::initRenderer() {
     width_ = -1;
     height_ = -1;
 
+    cellSize_ = 1.0f; 
+
     updateRenderArea();
 
     shader_ = std::unique_ptr<Shader>(
@@ -268,7 +283,9 @@ void Renderer::initRenderer() {
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-    generateMap(true);
+    std::srand(std::time(nullptr));
+    int initialSize = 30 + (std::rand() % 31); // 30 to 60
+    generateMap(initialSize, initialSize);
     createModels();
 }
 
@@ -282,31 +299,19 @@ void Renderer::updateRenderArea() {
         height_ = height;
         glViewport(0, 0, width, height);
         shaderNeedsNewProjectionMatrix_ = true;
-
-        float aspect = (float)width_ / height_;
-        float worldWidth = 2.0f * kProjectionHalfHeight * aspect;
-        float worldHeight = 2.0f * kProjectionHalfHeight;
-        cellWidth_ = worldWidth / MAP_WIDTH;
-        cellHeight_ = worldHeight / MAP_HEIGHT;
-        cellSize_ = std::min(cellWidth_, cellHeight_);
     }
 }
 
-void Renderer::generateMap(bool resetPosition, bool isBossLevel) {
-    std::srand(std::time(nullptr));
-    
-    float aspect = (float)width_ / height_;
-    float worldWidth = 2.0f * kProjectionHalfHeight * aspect;
-    float worldHeight = 2.0f * kProjectionHalfHeight;
-
-    int currentI = (int)((circlePosition_.x + worldWidth / 2.0f) / cellWidth_);
-    int currentJ = (int)((worldHeight / 2.0f - circlePosition_.y) / cellHeight_);
+void Renderer::generateMap(int width, int height, bool isBossLevel) {
+    mapWidth_ = width;
+    mapHeight_ = height;
+    mapData_.assign(width * height, 0);
 
     auto is_accessible = [&](int start_x, int start_y) {
-        std::vector<std::vector<bool>> visited(MAP_WIDTH, std::vector<bool>(MAP_HEIGHT, false));
+        std::vector<bool> visited(mapWidth_ * mapHeight_, false);
         std::queue<std::pair<int, int>> q;
         q.push({start_x, start_y});
-        visited[start_x][start_y] = true;
+        visited[start_y * mapWidth_ + start_x] = true;
         int count = 0;
         
         while(!q.empty()) {
@@ -319,102 +324,93 @@ void Renderer::generateMap(bool resetPosition, bool isBossLevel) {
             for(int i=0; i<4; ++i) {
                 int nx = cx + dx[i];
                 int ny = cy + dy[i];
-                if(nx >= 0 && nx < MAP_WIDTH && ny >= 0 && ny < MAP_HEIGHT && !visited[nx][ny] && map_[nx][ny] != 1) {
-                    visited[nx][ny] = true;
+                if(nx >= 0 && nx < mapWidth_ && ny >= 0 && ny < mapHeight_ && !visited[ny * mapWidth_ + nx] && getMapCell(nx, ny) != 1) {
+                    visited[ny * mapWidth_ + nx] = true;
                     q.push({nx, ny});
                 }
             }
         }
         
         int total_navigable = 0;
-        for(int i=0; i<MAP_WIDTH; ++i)
-            for(int j=0; j<MAP_HEIGHT; ++j)
-                if(map_[i][j] != 1) total_navigable++;
+        for(int i=0; i<mapWidth_; ++i)
+            for(int j=0; j<mapHeight_; ++j)
+                if(getMapCell(i, j) != 1) total_navigable++;
                 
         return count == total_navigable;
     };
 
-    bool valid_map = false;
-    int startI = resetPosition ? MAP_WIDTH / 2 : currentI;
-    int startJ = resetPosition ? MAP_HEIGHT / 2 : currentJ;
+    int startI = mapWidth_ / 2;
+    int startJ = mapHeight_ / 2;
     
-    startI = std::max(1, std::min(MAP_WIDTH - 2, startI));
-    startJ = std::max(1, std::min(MAP_HEIGHT - 2, startJ));
-
+    bool valid_map = false;
     while(!valid_map) {
-        for (int i = 0; i < MAP_WIDTH; ++i) {
-            for (int j = 0; j < MAP_HEIGHT; ++j) {
-                if (i == 0 || i == MAP_WIDTH - 1 || j == 0 || j == MAP_HEIGHT - 1) {
-                    map_[i][j] = 1;
+        for (int i = 0; i < mapWidth_; ++i) {
+            for (int j = 0; j < mapHeight_; ++j) {
+                if (i == 0 || i == mapWidth_ - 1 || j == 0 || j == mapHeight_ - 1) {
+                    setMapCell(i, j, 1);
                 } else {
-                    map_[i][j] = (std::rand() % 10 < 2) ? 1 : 0;
+                    setMapCell(i, j, (std::rand() % 10 < 2) ? 1 : 0);
                 }
             }
         }
         
         for(int i = startI - 1; i <= startI + 1; ++i) {
             for(int j = startJ - 1; j <= startJ + 1; ++j) {
-                if(i > 0 && i < MAP_WIDTH - 1 && j > 0 && j < MAP_HEIGHT - 1) {
-                    map_[i][j] = 0;
+                if(i > 0 && i < mapWidth_ - 1 && j > 0 && j < mapHeight_ - 1) {
+                    setMapCell(i, j, 0);
                 }
             }
         }
         
         if (!isBossLevel) {
-            // Normal Level Portals
             for (int p=0; p<4; ++p) {
-                int pi = std::rand() % (MAP_WIDTH-2) + 1;
-                int pj = std::rand() % (MAP_HEIGHT-2) + 1;
-                if (map_[pi][pj] == 0) map_[pi][pj] = 2;
+                int pi = std::rand() % (mapWidth_-2) + 1;
+                int pj = std::rand() % (mapHeight_-2) + 1;
+                if (getMapCell(pi, pj) == 0) setMapCell(pi, pj, 2);
             }
-            // ONE RED PORTAL (Boss Level)
-            int ri = std::rand() % (MAP_WIDTH-2) + 1;
-            int rj = std::rand() % (MAP_HEIGHT-2) + 1;
-            if (map_[ri][rj] == 0) map_[ri][rj] = 4;
+            int ri = std::rand() % (mapWidth_-2) + 1;
+            int rj = std::rand() % (mapHeight_-2) + 1;
+            if (getMapCell(ri, rj) == 0) setMapCell(ri, rj, 4);
         } else {
-            // Boss Level Portals (Only Blue to go back)
             for (int p=0; p<2; ++p) {
-                int pi = std::rand() % (MAP_WIDTH-2) + 1;
-                int pj = std::rand() % (MAP_HEIGHT-2) + 1;
-                if (map_[pi][pj] == 0) map_[pi][pj] = 2;
+                int pi = std::rand() % (mapWidth_-2) + 1;
+                int pj = std::rand() % (mapHeight_-2) + 1;
+                if (getMapCell(pi, pj) == 0) setMapCell(pi, pj, 2);
             }
         }
 
         for (int c=0; c<20; ++c) {
-            int ci = std::rand() % (MAP_WIDTH-2) + 1;
-            int cj = std::rand() % (MAP_HEIGHT-2) + 1;
-            if (map_[ci][cj] == 0) map_[ci][cj] = 3;
+            int ci = std::rand() % (mapWidth_-2) + 1;
+            int cj = std::rand() % (mapHeight_-2) + 1;
+            if (getMapCell(ci, cj) == 0) setMapCell(ci, cj, 3);
         }
 
         if(is_accessible(startI, startJ)) valid_map = true;
     }
 
-    if (resetPosition) {
-        circlePosition_.x = (startI + 0.5f) * cellWidth_ - worldWidth / 2.0f;
-        circlePosition_.y = worldHeight / 2.0f - (startJ + 0.5f) * cellHeight_;
-    }
+    circlePosition_.x = (startI - mapWidth_ / 2.0f + 0.5f) * cellSize_;
+    circlePosition_.y = (mapHeight_ / 2.0f - startJ - 0.5f) * cellSize_;
 
-    // Generate Fewer Enemies (Max 2)
     enemies_.clear();
     projectiles_.clear();
     auto now = std::chrono::steady_clock::now();
     if (!isBossLevel) {
-        for (int e=0; e<2; ++e) {
-            int ei = std::rand() % (MAP_WIDTH-2) + 1;
-            int ej = std::rand() % (MAP_HEIGHT-2) + 1;
-            if (map_[ei][ej] == 0 && (std::abs(ei - startI) > 8 || std::abs(ej - startJ) > 8)) {
-                float ex = (ei + 0.5f) * cellWidth_ - worldWidth / 2.0f;
-                float ey = worldHeight / 2.0f - (ej + 0.5f) * cellHeight_;
+        int enemyCount = 3 + (std::rand() % 5); // 3 to 7 enemies
+        for (int e=0; e<enemyCount; ++e) {
+            int ei = std::rand() % (mapWidth_-2) + 1;
+            int ej = std::rand() % (mapHeight_-2) + 1;
+            if (getMapCell(ei, ej) == 0 && (std::abs(ei - startI) > 5 || std::abs(ej - startJ) > 5)) {
+                float ex = (ei - mapWidth_ / 2.0f + 0.5f) * cellSize_;
+                float ey = (mapHeight_ / 2.0f - ej - 0.5f) * cellSize_;
                 enemies_.push_back({{ex, ey}, true, now, false, 1.0f});
             }
         }
     } else {
-        // SPAWN BOSS
-        int bi = std::rand() % (MAP_WIDTH-2) + 1;
-        int bj = std::rand() % (MAP_HEIGHT-2) + 1;
-        float bx = (bi + 0.5f) * cellWidth_ - worldWidth / 2.0f;
-        float by = worldHeight / 2.0f - (bj + 0.5f) * cellHeight_;
-        enemies_.push_back({{bx, by}, true, now, true, 10.0f});
+        int bi = std::rand() % (mapWidth_-2) + 1;
+        int bj = std::rand() % (mapHeight_-2) + 1;
+        float bx = (bi - mapWidth_ / 2.0f + 0.5f) * cellSize_;
+        float by = (mapHeight_ / 2.0f - bj - 0.5f) * cellSize_;
+        enemies_.push_back({{bx, by}, true, now, true, 20.0f});
     }
 }
 
@@ -464,75 +460,81 @@ void Renderer::createModels() {
 }
 
 bool Renderer::isColliding(float x, float y) {
-    float aspect = (float)width_ / height_;
-    float worldWidth = 2.0f * kProjectionHalfHeight * aspect;
-    float worldHeight = 2.0f * kProjectionHalfHeight;
-    float checkDist = circleRadius_ * 0.7f;
+    float r = circleRadius_;
     float angles[] = {0, 0.785f, 1.57f, 2.356f, 3.14f, 3.926f, 4.71f, 5.497f};
-    for (float angle : angles) {
-        float px = x + std::cos(angle) * checkDist;
-        float py = y + std::sin(angle) * checkDist;
-        int i = (int)((px + worldWidth / 2.0f) / cellWidth_);
-        int j = (int)((worldHeight / 2.0f - py) / cellHeight_);
-        if (i < 0 || i >= MAP_WIDTH || j < 0 || j >= MAP_HEIGHT || map_[i][j] == 1) return true;
+    
+    for (int k = -1; k < 8; ++k) {
+        float px = x, py = y;
+        if (k >= 0) {
+            px += std::cos(angles[k]) * r;
+            py += std::sin(angles[k]) * r;
+        }
+        
+        int i = (int)std::floor(px / cellSize_ + mapWidth_ / 2.0f);
+        int j = (int)std::floor(mapHeight_ / 2.0f - py / cellSize_);
+        
+        if (getMapCell(i, j) == 1) return true;
     }
     return false;
 }
 
 bool Renderer::isCollidingWithWalls(float x, float y) {
-    float aspect = (float)width_ / height_;
-    float worldWidth = 2.0f * kProjectionHalfHeight * aspect;
-    float worldHeight = 2.0f * kProjectionHalfHeight;
-    
-    int i = (int)((x + worldWidth / 2.0f) / cellWidth_);
-    int j = (int)((worldHeight / 2.0f - y) / cellHeight_);
-    
-    return (i < 0 || i >= MAP_WIDTH || j < 0 || j >= MAP_HEIGHT || map_[i][j] == 1);
+    float r = cellSize_ * 0.4f;
+    float angles[] = {0, 1.57f, 3.14f, 4.71f};
+    for (int k = -1; k < 4; ++k) {
+        float px = x, py = y;
+        if (k >= 0) {
+            px += std::cos(angles[k]) * r;
+            py += std::sin(angles[k]) * r;
+        }
+        int i = (int)std::floor(px / cellSize_ + mapWidth_ / 2.0f);
+        int j = (int)std::floor(mapHeight_ / 2.0f - py / cellSize_);
+        if (getMapCell(i, j) == 1) return true;
+    }
+    return false;
 }
 
 void Renderer::checkPortal(float x, float y) {
-    float aspect = (float)width_ / height_;
-    float worldWidth = 2.0f * kProjectionHalfHeight * aspect;
-    float worldHeight = 2.0f * kProjectionHalfHeight;
-    int i = (int)((x + worldWidth / 2.0f) / cellWidth_);
-    int j = (int)((worldHeight / 2.0f - y) / cellHeight_);
+    int i = (int)std::floor(x / cellSize_ + mapWidth_ / 2.0f);
+    int j = (int)std::floor(mapHeight_ / 2.0f - y / cellSize_);
 
-    if (i >= 0 && i < MAP_WIDTH && j >= 0 && j < MAP_HEIGHT) {
-        if (map_[i][j] == 2) {
-            generateMap(false, false);
-        } else if (map_[i][j] == 4) {
-            generateMap(false, true); // ENTER BOSS LEVEL
-        } else if (map_[i][j] == 3) {
-            map_[i][j] = 0;
-            coins_ += coinMultiplier_;
-        }
+    int cellType = getMapCell(i, j);
+    if (cellType == 2) {
+        int newSize = 30 + (std::rand() % 31); // Random size between 30 and 60
+        generateMap(newSize, newSize, false);
+    } else if (cellType == 4) {
+        int bossSize = 15 + (std::rand() % 11); // Random boss size between 15 and 25
+        generateMap(bossSize, bossSize, true);
+    } else if (cellType == 3) {
+        setMapCell(i, j, 0);
+        coins_ += coinMultiplier_;
     }
 }
 
 void Renderer::updatePhysics() {
     if (!joystickActive_) return;
-    float speed = 0.012f;
+    float speed = 0.12f;
     float dx = joystickStick_.x / joystickBaseRadius_;
     float dy = joystickStick_.y / joystickBaseRadius_;
     float dist = std::sqrt(dx * dx + dy * dy);
     if (dist > 0.1f) playerRotation_ = std::atan2(dy, dx);
     float moveX = dx * speed, moveY = dy * speed;
-    float nextX = circlePosition_.x + moveX, nextY = circlePosition_.y + moveY;
-    if (!isColliding(nextX, nextY)) {
+    
+    float nextX = circlePosition_.x + moveX;
+    float nextY = circlePosition_.y + moveY;
+    
+    if (!isColliding(nextX, circlePosition_.y)) {
         circlePosition_.x = nextX;
-        circlePosition_.y = nextY;
-    } else {
-        if (!isColliding(nextX, circlePosition_.y)) circlePosition_.x = nextX;
-        if (!isColliding(circlePosition_.x, nextY)) circlePosition_.y = nextY;
     }
+    if (!isColliding(circlePosition_.x, nextY)) {
+        circlePosition_.y = nextY;
+    }
+    
     checkPortal(circlePosition_.x, circlePosition_.y);
 }
 
 void Renderer::updateEnemies() {
     auto now = std::chrono::steady_clock::now();
-    float aspect = (float)width_ / height_;
-    float worldWidth = 2.0f * kProjectionHalfHeight * aspect;
-    float worldHeight = 2.0f * kProjectionHalfHeight;
 
     for (auto& enemy : enemies_) {
         if (!enemy.active) continue;
@@ -541,8 +543,7 @@ void Renderer::updateEnemies() {
         float dy = circlePosition_.y - enemy.position.y;
         float dist = std::sqrt(dx * dx + dy * dy);
 
-        // BOSS detection is higher
-        float range = enemy.isBoss ? enemyDetectionRange_ * 3.0f : enemyDetectionRange_;
+        float range = enemy.isBoss ? enemyDetectionRange_ * 2.0f : enemyDetectionRange_;
         float speed = enemy.isBoss ? enemySpeed_ * 0.8f : enemySpeed_;
 
         if (dist < range) {
@@ -552,16 +553,19 @@ void Renderer::updateEnemies() {
             float nextX = enemy.position.x + moveX;
             float nextY = enemy.position.y + moveY;
 
-            if (!isCollidingWithWalls(nextX, nextY)) {
-                enemy.position.x = nextX;
-                enemy.position.y = nextY;
-            } else {
+            bool blockedX = isCollidingWithWalls(nextX, enemy.position.y);
+            bool blockedY = isCollidingWithWalls(enemy.position.x, nextY);
+
+            if (!blockedX) enemy.position.x = nextX;
+            if (!blockedY) enemy.position.y = nextY;
+
+            if (blockedX || blockedY) {
                 int cooldown = enemy.isBoss ? bossWallDestroyCooldownSeconds_ : enemyWallDestroyCooldownSeconds_;
                 if (std::chrono::duration_cast<std::chrono::seconds>(now - enemy.lastWallDestroyTime).count() >= cooldown) {
-                    int i = (int)((nextX + worldWidth / 2.0f) / cellWidth_);
-                    int j = (int)((worldHeight / 2.0f - nextY) / cellHeight_);
-                    if (i > 0 && i < MAP_WIDTH - 1 && j > 0 && j < MAP_HEIGHT - 1 && map_[i][j] == 1) {
-                        map_[i][j] = 0;
+                    int i = (int)std::floor((enemy.position.x + (dx/dist)*cellSize_*0.6f) / cellSize_ + mapWidth_ / 2.0f);
+                    int j = (int)std::floor(mapHeight_ / 2.0f - (enemy.position.y + (dy/dist)*cellSize_*0.6f) / cellSize_);
+                    if (getMapCell(i, j) == 1) {
+                        setMapCell(i, j, 0);
                         enemy.lastWallDestroyTime = now;
                     }
                 }
@@ -570,8 +574,12 @@ void Renderer::updateEnemies() {
 
         float playerHitDist = enemy.isBoss ? (circleRadius_ + cellSize_ * 1.5f) : (circleRadius_ + cellSize_ * 0.7f);
         if (dist < playerHitDist) {
-            circlePosition_.x += (dx / dist) * 0.1f;
-            circlePosition_.y += (dy / dist) * 0.1f;
+            float knockbackForce = enemy.isBoss ? 0.8f : 0.4f;
+            float kx = (dx / dist) * knockbackForce;
+            float ky = (dy / dist) * knockbackForce;
+            
+            if (!isColliding(circlePosition_.x + kx, circlePosition_.y)) circlePosition_.x += kx;
+            if (!isColliding(circlePosition_.x, circlePosition_.y + ky)) circlePosition_.y += ky;
         }
     }
 }
@@ -584,7 +592,9 @@ void Renderer::updateProjectiles() {
         p.position.x += p.velocity.x;
         p.position.y += p.velocity.y;
 
-        if (isCollidingWithWalls(p.position.x, p.position.y)) {
+        int i = (int)std::floor(p.position.x / cellSize_ + mapWidth_ / 2.0f);
+        int j = (int)std::floor(mapHeight_ / 2.0f - p.position.y / cellSize_);
+        if (getMapCell(i, j) == 1) {
             p.active = false;
             continue;
         }
@@ -630,13 +640,8 @@ void Renderer::processAbility() {
         if (activeUpgrade_ == UpgradeType::DRILL) {
             auto now = std::chrono::steady_clock::now();
             if (std::chrono::duration_cast<std::chrono::seconds>(now - lastDrillTime_).count() >= 20) {
-                float aspect = (float)width_ / height_;
-                float worldWidth = 2.0f * kProjectionHalfHeight * aspect;
-                float worldHeight = 2.0f * kProjectionHalfHeight;
-                float lookX = circlePosition_.x + std::cos(playerRotation_) * cellWidth_;
-                float lookY = circlePosition_.y + std::sin(playerRotation_) * cellHeight_;
-                int i = (int)((lookX + worldWidth / 2.0f) / cellWidth_);
-                int j = (int)((worldHeight / 2.0f - lookY) / cellHeight_);
+                float lookX = circlePosition_.x + std::cos(playerRotation_) * cellSize_;
+                float lookY = circlePosition_.y + std::sin(playerRotation_) * cellSize_;
                 
                 for (auto& enemy : enemies_) {
                     if (enemy.active) {
@@ -655,8 +660,10 @@ void Renderer::processAbility() {
                     }
                 }
 
-                if (i > 0 && i < MAP_WIDTH - 1 && j > 0 && j < MAP_HEIGHT - 1 && map_[i][j] == 1) {
-                    map_[i][j] = 0; lastDrillTime_ = now;
+                int i = (int)std::floor(lookX / cellSize_ + mapWidth_ / 2.0f);
+                int j = (int)std::floor(mapHeight_ / 2.0f - lookY / cellSize_);
+                if (getMapCell(i, j) == 1) {
+                    setMapCell(i, j, 0); lastDrillTime_ = now;
                 }
             }
         } else if (activeUpgrade_ == UpgradeType::GUN) {

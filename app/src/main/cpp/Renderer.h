@@ -48,7 +48,7 @@ public:
             height_(0),
             shaderNeedsNewProjectionMatrix_(true),
             circlePosition_({0, 0}),
-            circleRadius_(0.05f),
+            circleRadius_(0.15f),
             playerRotation_(0.0f),
             joystickActive_(false),
             joystickPointerId_(-1),
@@ -62,7 +62,9 @@ public:
             lastDrillTime_(std::chrono::steady_clock::now() - std::chrono::seconds(20)),
             lastShootTime_(std::chrono::steady_clock::now() - std::chrono::seconds(1)),
             abilityActive_(false),
-            abilityPointerId_(-1) {
+            abilityPointerId_(-1),
+            mapWidth_(40),
+            mapHeight_(40) {
         initRenderer();
     }
 
@@ -96,7 +98,7 @@ private:
     void updateRenderArea();
     void createModels();
 
-    void generateMap(bool resetPosition = false, bool isBossLevel = false);
+    void generateMap(int width, int height, bool isBossLevel = false);
     bool isColliding(float x, float y);
     bool isCollidingWithWalls(float x, float y);
     void checkPortal(float x, float y);
@@ -105,6 +107,10 @@ private:
     void updateProjectiles();
     void fireProjectile();
     void processAbility();
+
+    // Helper for map access
+    int getMapCell(int i, int j) const;
+    void setMapCell(int i, int j, int value);
 
     android_app *app_;
     EGLDisplay display_;
@@ -130,11 +136,9 @@ private:
     float circleRadius_;
     float playerRotation_;
 
-    static const int MAP_WIDTH = 40;
-    static const int MAP_HEIGHT = 40;
-    int map_[MAP_WIDTH][MAP_HEIGHT]; 
-    float cellWidth_;
-    float cellHeight_;
+    int mapWidth_;
+    int mapHeight_;
+    std::vector<int> mapData_;
     float cellSize_;
 
     // Joystick state
@@ -156,16 +160,16 @@ private:
     std::chrono::steady_clock::time_point lastDrillTime_;
     std::chrono::steady_clock::time_point lastShootTime_;
 
-    // Enemies
+    // Enemies - Buffed for larger scale
     std::vector<Enemy> enemies_;
-    float enemyDetectionRange_ = 1.5f;
-    float enemySpeed_ = 0.004f;
-    int enemyWallDestroyCooldownSeconds_ = 5;
-    int bossWallDestroyCooldownSeconds_ = 2;
+    float enemyDetectionRange_ = 8.0f; // Can see player across half the screen
+    float enemySpeed_ = 0.06f;        // Fast enough to be a threat
+    int enemyWallDestroyCooldownSeconds_ = 3;
+    int bossWallDestroyCooldownSeconds_ = 1;
 
     // Projectiles
     std::vector<Projectile> projectiles_;
-    float projectileSpeed_ = 0.05f;
+    float projectileSpeed_ = 0.2f;
     std::mutex projectileMutex_;
 
     // UI Dead Zones
