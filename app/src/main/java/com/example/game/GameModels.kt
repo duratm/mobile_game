@@ -27,9 +27,9 @@ data class LoginRequest(val id_token: String)
 data class GameState(
     val coins: Int,
     val multiplier: Int,
-    val owned_items: List<Int>,
-    val active_skin_id: Int,
-    val active_upgrade_id: Int,
+    val ownedItems: List<Int>,
+    val activeSkinId: Int,
+    val activeUpgradeId: Int,
     val timestamp: Long = System.currentTimeMillis()
 )
 

@@ -3,16 +3,14 @@ package com.example.game
 import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.*
-import androidx.credentials.CredentialManager
-import androidx.credentials.GetCredentialRequest
-import androidx.credentials.GetCredentialResponse
-import androidx.credentials.exceptions.GetCredentialException
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.example.game.auth.AuthRepository
+import com.example.game.auth.AuthState
+import com.example.game.auth.AuthType
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,7 +20,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class GameViewModel(
-    private val api: GameApi
+    private val api: GameApi,
+    private val authRepository: AuthRepository
 ) : ViewModel() {
 
     // --- State ---
@@ -35,12 +34,12 @@ class GameViewModel(
     var isGameStarted by mutableStateOf(false)
     var isAuthenticated by mutableStateOf(false)
     var isConnecting by mutableStateOf(false)
+    var playerName by mutableStateOf("")
 
     var activeUpgradeId by mutableIntStateOf(0)
     var activeSkinId by mutableIntStateOf(0)
     
     private var authToken: String? = null
-    private var tokenExpirationTime: Long = 0
     private var syncJob: Job? = null
 
     val itemsList = listOf(
@@ -55,19 +54,59 @@ class GameViewModel(
 
     fun initialize(context: Context) {
         viewModelScope.launch {
-            // 1. First, load from phone storage into memory
+            // 1. Start observing auth state
+            observeAuthState(context)
+
+            // 2. Load from phone storage into memory
             loadPersistedData(context)
             
-            // 2. Start polling and sync tasks
-            // They handle engine readiness internally and will push state as soon as it's ready
+            // 3. Start polling and sync tasks
             startEnginePolling()
             startPeriodicSync(context)
 
+            // 4. Try silent sign-in if previously authenticated
             if (isAuthenticated) {
-                signIn(context, isSilent = true)
+                attemptSilentSignIn(context)
             }
             
             isInitializing = false
+        }
+    }
+
+    /**
+     * Observe auth state changes from shared AuthRepository
+     */
+    private fun observeAuthState(context: Context) {
+        viewModelScope.launch {
+            authRepository.authState.collect { state ->
+                when (state) {
+                    is AuthState.Authenticated -> {
+                        authToken = state.token
+                        playerName = state.playerName
+                        isAuthenticated = true
+                        Log.d("GameVM", "Authenticated as ${state.playerName}")
+                    }
+                    is AuthState.TokenExpired -> {
+                        isAuthenticated = false
+                        attemptSilentSignIn(context)
+                    }
+                    AuthState.Unauthenticated -> {
+                        authToken = null
+                        playerName = ""
+                        isAuthenticated = false
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Attempt silent sign-in to refresh authentication
+     */
+    private suspend fun attemptSilentSignIn(context: Context) {
+        val result = authRepository.silentSignIn()
+        result.onSuccess { credential ->
+            loginToServer(credential.idToken, context)
         }
     }
 
@@ -164,9 +203,9 @@ class GameViewModel(
                             val currentState = GameState(
                                 coins = currentCoins,
                                 multiplier = currentMultiplier,
-                                owned_items = itemsList.filter { it.isOwned.value }.map { it.id },
-                                active_skin_id = activeSkinId,
-                                active_upgrade_id = activeUpgradeId
+                                ownedItems = itemsList.filter { it.isOwned.value }.map { it.id },
+                                activeSkinId = activeSkinId,
+                                activeUpgradeId = activeUpgradeId
                             )
                             val remoteState = api.syncState("Bearer $authToken", currentState)
                             
@@ -177,7 +216,7 @@ class GameViewModel(
                                 if (remoteState.multiplier > currentMultiplier) {
                                     NativeBridge.setMultiplierNative(remoteState.multiplier)
                                 }
-                                remoteState.owned_items.forEach { id ->
+                                remoteState.ownedItems.forEach { id ->
                                     itemsList.find { it.id == id }?.isOwned?.value = true
                                 }
                             }
@@ -256,17 +295,14 @@ class GameViewModel(
                 val currentMult = NativeBridge.getMultiplierNative()
                 val price = currentMult * 50
                 if (NativeBridge.getCoinsNative() >= price) {
-                    if (isAuthenticated) {
-                        val token = getValidAuthToken(context)
-                        if (token != null) {
-                            try {
-                                val remoteState = api.purchaseItem("Bearer $token", PurchaseRequest(99, price))
-                                NativeBridge.setCoinsNative(remoteState.coins)
-                                NativeBridge.setMultiplierNative(remoteState.multiplier)
-                            } catch (e: Exception) {
-                                NativeBridge.spendCoinsNative(price)
-                                NativeBridge.incrementMultiplierNative()
-                            }
+                    if (isAuthenticated && authToken != null) {
+                        try {
+                            val remoteState = api.purchaseItem("Bearer $authToken", PurchaseRequest(99, price))
+                            NativeBridge.setCoinsNative(remoteState.coins)
+                            NativeBridge.setMultiplierNative(remoteState.multiplier)
+                        } catch (e: Exception) {
+                            NativeBridge.spendCoinsNative(price)
+                            NativeBridge.incrementMultiplierNative()
                         }
                     } else {
                         NativeBridge.spendCoinsNative(price)
@@ -278,55 +314,79 @@ class GameViewModel(
         }
     }
 
+    /**
+     * Sign in with Google (interactive)
+     */
     fun signIn(context: Context, isSilent: Boolean = false) {
-        val credentialManager = CredentialManager.create(context)
-        val googleIdOption = GetGoogleIdOption.Builder()
-            .setFilterByAuthorizedAccounts(isSilent)
-            .setServerClientId("56053128066-dkv7fifj55fsjp0nkja035kn2e1an71l.apps.googleusercontent.com")
-            .setAutoSelectEnabled(isSilent)
-            .build()
-        val request = GetCredentialRequest.Builder().addCredentialOption(googleIdOption).build()
         viewModelScope.launch {
             try {
                 isConnecting = !isSilent
-                val result = credentialManager.getCredential(request = request, context = context)
-                handleSignInResult(result, context)
-            } catch (e: GetCredentialException) {
+
+                val result = if (isSilent) {
+                    authRepository.silentSignIn()
+                } else {
+                    authRepository.signInWithGoogle()
+                }
+
+                result.onSuccess { credential: GoogleIdTokenCredential ->
+                    loginToServer(credential.idToken, context)
+                }.onFailure { error: Throwable ->
+                    if (isSilent) {
+                        isGameStarted = true
+                    }
+                    Log.e("GameVM", "Sign in failed: ${error.message}")
+                }
+            } catch (e: Exception) {
                 if (isSilent) isGameStarted = true
+                Log.e("GameVM", "Sign in error", e)
             } finally {
                 isConnecting = false
             }
         }
     }
 
-    fun handleSignInResult(result: GetCredentialResponse, context: Context) {
-        val credential = result.credential
-        if (credential is GoogleIdTokenCredential) {
-            loginToServer(credential.idToken, context)
+    /**
+     * Sign in as guest
+     */
+    fun signInAsGuest(displayName: String, context: Context) {
+        viewModelScope.launch {
+            try {
+                isConnecting = true
+
+                val response = api.guestLogin(GuestLoginRequest(displayName))
+
+                // Save auth data
+                authRepository.saveAuthData(
+                    serverToken = response.token,
+                    googleIdToken = null,
+                    playerId = response.playerId,
+                    playerName = response.playerName,
+                    expiresInSeconds = response.expiresIn,
+                    authType = AuthType.GUEST
+                )
+
+                isGameStarted = true
+                persistData(context)
+            } catch (e: Exception) {
+                Log.e("GameVM", "Guest login failed", e)
+                // Continue offline
+                isGameStarted = true
+            } finally {
+                isConnecting = false
+            }
         }
     }
 
-    private suspend fun getValidAuthToken(context: Context): String? {
-        if (isAuthenticated && authToken != null && System.currentTimeMillis() < tokenExpirationTime) {
-            return authToken
-        }
-        return try {
-            val credentialManager = CredentialManager.create(context)
-            val googleIdOption = GetGoogleIdOption.Builder()
-                .setFilterByAuthorizedAccounts(true)
-                .setServerClientId("56053128066-dkv7fifj55fsjp0nkja035kn2e1an71l.apps.googleusercontent.com")
-                .setAutoSelectEnabled(true)
-                .build()
-            val request = GetCredentialRequest.Builder().addCredentialOption(googleIdOption).build()
-            val result = credentialManager.getCredential(request = request, context = context)
-            val credential = result.credential
-            if (credential is GoogleIdTokenCredential) {
-                authToken = credential.idToken
-                tokenExpirationTime = System.currentTimeMillis() + 3000 * 1000
-                credential.idToken
-            } else null
-        } catch (e: Exception) {
-            null
+    /**
+     * Sign out
+     */
+    fun signOut(context: Context) {
+        viewModelScope.launch {
+            authRepository.signOut()
+            isAuthenticated = false
+            authToken = null
+            playerName = ""
+            persistData(context)
         }
     }
 
@@ -334,27 +394,81 @@ class GameViewModel(
         isConnecting = true
         viewModelScope.launch {
             try {
-                val profileState = api.login(LoginRequest(idToken))
-                authToken = idToken
-                tokenExpirationTime = System.currentTimeMillis() + 3000 * 1000
-                isAuthenticated = true
-                
-                withContext(Dispatchers.Main) {
-                    coins = profileState.coins
-                    multiplier = profileState.multiplier
-                    activeSkinId = profileState.active_skin_id
-                    activeUpgradeId = profileState.active_upgrade_id
-                    profileState.owned_items.forEach { id ->
-                        itemsList.find { it.id == id }?.isOwned?.value = true
+                // Use the new unified auth endpoint
+                val authResponse = api.loginWithGoogle(GoogleAuthRequest(googleIdToken = idToken))
+
+                // Save to shared AuthRepository
+                authRepository.saveAuthData(
+                    serverToken = authResponse.token,
+                    googleIdToken = idToken,
+                    playerId = authResponse.playerId,
+                    playerName = authResponse.playerName,
+                    expiresInSeconds = authResponse.expiresIn,
+                    authType = AuthType.GOOGLE
+                )
+
+                // Try to get game state from server
+                try {
+                    val profileState = api.syncState(
+                        "Bearer ${authResponse.token}",
+                        GameState(
+                            coins = coins,
+                            multiplier = multiplier,
+                            ownedItems = itemsList.filter { it.isOwned.value }.map { it.id },
+                            activeSkinId = activeSkinId,
+                            activeUpgradeId = activeUpgradeId,
+                        )
+                    )
+
+                    withContext(Dispatchers.Main) {
+                        coins = profileState.coins
+                        multiplier = profileState.multiplier
+                        activeSkinId = profileState.activeSkinId
+                        activeUpgradeId = profileState.activeUpgradeId
+                        profileState.ownedItems.forEach { id ->
+                            itemsList.find { it.id == id }?.isOwned?.value = true
+                        }
+                        syncToEngine()
                     }
-                    syncToEngine()
+                } catch (e: Exception) {
+                    Log.w("GameVM", "Could not sync state from server, using local state")
                 }
-                
+
                 isGameStarted = true
-                persistState(context, profileState.coins, profileState.multiplier)
+                persistState(context, coins, multiplier)
             } catch (e: Exception) {
-                Log.e("GameAuth", "Server login failed, staying in offline mode")
-                isGameStarted = true 
+                Log.e("GameAuth", "Server login failed: ${e.message}")
+                // Fallback: try legacy login
+                try {
+                    val profileState = api.login(LoginRequest(idToken))
+
+                    // Save with the id token as the server token (legacy behavior)
+                    authRepository.saveAuthData(
+                        serverToken = idToken,
+                        googleIdToken = idToken,
+                        playerId = "legacy",
+                        playerName = "Player",
+                        expiresInSeconds = 3600,
+                        authType = AuthType.GOOGLE
+                    )
+
+                    withContext(Dispatchers.Main) {
+                        coins = profileState.coins
+                        multiplier = profileState.multiplier
+                        activeSkinId = profileState.activeSkinId
+                        activeUpgradeId = profileState.activeUpgradeId
+                        profileState.ownedItems.forEach { id ->
+                            itemsList.find { it.id == id }?.isOwned?.value = true
+                        }
+                        syncToEngine()
+                    }
+
+                    isGameStarted = true
+                    persistState(context, profileState.coins, profileState.multiplier)
+                } catch (legacyError: Exception) {
+                    Log.e("GameAuth", "Legacy login also failed, staying offline")
+                    isGameStarted = true
+                }
             } finally {
                 isConnecting = false
             }

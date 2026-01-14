@@ -1,0 +1,623 @@
+package com.example.game.multiplayer
+
+import android.util.Log
+import androidx.compose.runtime.*
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.game.auth.AuthRepository
+import com.example.game.auth.AuthState
+import com.example.game.auth.AuthType
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+
+/**
+ * ViewModel for managing multiplayer game state.
+ * Handles room management, matchmaking, and real-time game synchronization.
+ */
+class MultiplayerViewModel(
+    private val api: MultiplayerApi,
+    private val serverUrl: String,
+    private val authRepository: AuthRepository
+) : ViewModel() {
+
+    companion object {
+        private const val TAG = "MultiplayerVM"
+        private const val INPUT_SEND_RATE_MS = 50L // 20 Hz input rate
+        private const val STATE_SYNC_RATE_MS = 16L // ~60 Hz state sync
+    }
+
+    // --- Authentication State ---
+    var isAuthenticating by mutableStateOf(false)
+        private set
+
+    var isAuthenticated by mutableStateOf(false)
+        private set
+
+    var authError by mutableStateOf<String?>(null)
+        private set
+
+    // --- Connection State ---
+    var connectionState by mutableStateOf(ConnectionState.DISCONNECTED)
+        private set
+
+    var isInRoom by mutableStateOf(false)
+        private set
+
+    var isInGame by mutableStateOf(false)
+        private set
+
+    var isMatchmaking by mutableStateOf(false)
+        private set
+
+    var errorMessage by mutableStateOf<String?>(null)
+        private set
+
+    // --- Player Info ---
+    var localPlayerId by mutableStateOf("")
+        private set
+
+    var localPlayerName by mutableStateOf("")
+        private set
+
+    // --- Room State ---
+    var currentRoom by mutableStateOf<GameRoom?>(null)
+        private set
+
+    var availableRooms by mutableStateOf<List<GameRoom>>(emptyList())
+        private set
+
+    var isReady by mutableStateOf(false)
+        private set
+
+    // --- Game State ---
+    var gameState by mutableStateOf<MultiplayerGameState?>(null)
+        private set
+
+    var otherPlayers by mutableStateOf<List<PlayerState>>(emptyList())
+        private set
+
+    // --- Chat ---
+    private val _chatHistory = mutableStateListOf<ChatMessage>()
+    val chatHistory: List<ChatMessage> get() = _chatHistory
+
+    // --- Stats ---
+    var playerStats by mutableStateOf<PlayerMultiplayerStats?>(null)
+        private set
+
+    // --- Internal ---
+    private var webSocket: MultiplayerWebSocket? = null
+    private var authToken: String? = null
+    private var inputJob: Job? = null
+    private var lastInputX = 0f
+    private var lastInputY = 0f
+    private var lastAction = 0
+
+    init {
+        // Automatically check authentication state on creation
+        checkAuthenticationState()
+    }
+
+    /**
+     * Check current authentication state and initialize if authenticated
+     */
+    private fun checkAuthenticationState() {
+        viewModelScope.launch {
+            authRepository.authState.collect { state ->
+                when (state) {
+                    is AuthState.Authenticated -> {
+                        authToken = state.token
+                        localPlayerId = state.playerId
+                        localPlayerName = state.playerName
+                        isAuthenticated = true
+                        authError = null
+
+                        // Load initial data
+                        loadPlayerStats()
+                        loadAvailableRooms()
+                    }
+                    is AuthState.TokenExpired -> {
+                        // Try to silently refresh
+                        isAuthenticated = false
+                        attemptSilentRefresh()
+                    }
+                    AuthState.Unauthenticated -> {
+                        authToken = null
+                        localPlayerId = ""
+                        localPlayerName = ""
+                        isAuthenticated = false
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Attempt silent sign-in refresh
+     */
+    private fun attemptSilentRefresh() {
+        viewModelScope.launch {
+            val result = authRepository.silentSignIn()
+            result.fold(
+                onSuccess = { credential ->
+                    // Authenticate with multiplayer server
+                    authenticateWithServer(credential.idToken)
+                },
+                onFailure = {
+                    Log.d(TAG, "Silent refresh failed, user needs to sign in again")
+                }
+            )
+        }
+    }
+
+    /**
+     * Sign in with Google (interactive)
+     */
+    fun signInWithGoogle() {
+        viewModelScope.launch {
+            isAuthenticating = true
+            authError = null
+
+            val result = authRepository.signInWithGoogle()
+            result.fold(
+                onSuccess = { credential ->
+                    authenticateWithServer(credential.idToken)
+                },
+                onFailure = { error ->
+                    authError = error.message
+                    Log.e(TAG, "Sign in failed", error)
+                }
+            )
+
+            isAuthenticating = false
+        }
+    }
+
+    /**
+     * Sign in as guest with a display name
+     */
+    fun signInAsGuest(displayName: String) {
+        viewModelScope.launch {
+            isAuthenticating = true
+            authError = null
+
+            try {
+                val response = api.guestLogin(GuestLoginRequest(displayName))
+
+                // Save to shared AuthRepository
+                authRepository.saveAuthData(
+                    serverToken = response.token,
+                    googleIdToken = null,
+                    playerId = response.playerId,
+                    playerName = response.playerName,
+                    expiresInSeconds = response.expiresIn,
+                    authType = AuthType.GUEST
+                )
+
+                Log.d(TAG, "Guest signed in as ${response.playerName}")
+            } catch (e: Exception) {
+                authError = e.message
+                Log.e(TAG, "Guest sign in failed", e)
+            }
+
+            isAuthenticating = false
+        }
+    }
+
+    /**
+     * Authenticate with the multiplayer server using Google ID token
+     */
+    private suspend fun authenticateWithServer(googleIdToken: String) {
+        try {
+            val response = api.loginWithGoogle(GoogleAuthRequest(googleIdToken))
+
+            // Save to shared AuthRepository
+            authRepository.saveAuthData(
+                serverToken = response.token,
+                googleIdToken = googleIdToken,
+                playerId = response.playerId,
+                playerName = response.playerName,
+                expiresInSeconds = response.expiresIn,
+                authType = AuthType.GOOGLE
+            )
+
+            Log.d(TAG, "Authenticated with server as ${response.playerName}")
+        } catch (e: Exception) {
+            authError = "Server authentication failed: ${e.message}"
+            Log.e(TAG, "Server authentication failed", e)
+        }
+    }
+
+    /**
+     * Sign out
+     */
+    fun signOut() {
+        viewModelScope.launch {
+            disconnect()
+            authRepository.signOut()
+        }
+    }
+
+    /**
+     * Legacy initialize method - kept for backward compatibility
+     * Prefer using signInWithGoogle() or signInAsGuest() instead
+     */
+    @Deprecated("Use signInWithGoogle() or signInAsGuest() instead")
+    fun initialize(token: String, playerId: String, playerName: String) {
+        authToken = token
+        localPlayerId = playerId
+        localPlayerName = playerName
+        isAuthenticated = true
+
+        viewModelScope.launch {
+            loadPlayerStats()
+            loadAvailableRooms()
+        }
+    }
+
+    /**
+     * Connect to the multiplayer server via WebSocket
+     */
+    fun connect() {
+        val token = authToken ?: run {
+            errorMessage = "Not authenticated"
+            return
+        }
+
+        webSocket = MultiplayerWebSocket(serverUrl, token).also { ws ->
+            // Observe connection state
+            viewModelScope.launch {
+                ws.connectionState.collect { state ->
+                    connectionState = state
+                    if (state == ConnectionState.ERROR) {
+                        errorMessage = "Connection failed"
+                    }
+                }
+            }
+
+            // Observe room updates
+            viewModelScope.launch {
+                ws.roomUpdates.collect { room ->
+                    currentRoom = room
+                    if (room.status == RoomStatus.IN_PROGRESS && !isInGame) {
+                        startGame()
+                    }
+                }
+            }
+
+            // Observe game state updates
+            viewModelScope.launch {
+                ws.gameStateUpdates.collect { state ->
+                    gameState = state
+                    // Filter out local player from other players list
+                    otherPlayers = state.players.filter { it.playerId != localPlayerId }
+
+                    // Sync other players to native engine
+                    syncOtherPlayersToEngine()
+                }
+            }
+
+            // Observe chat messages
+            viewModelScope.launch {
+                ws.chatMessages.collect { message ->
+                    _chatHistory.add(message)
+                    if (_chatHistory.size > 100) {
+                        _chatHistory.removeAt(0)
+                    }
+                }
+            }
+
+            ws.connect()
+        }
+    }
+
+    /**
+     * Disconnect from the multiplayer server
+     */
+    fun disconnect() {
+        stopInputSending()
+        webSocket?.disconnect()
+        webSocket = null
+        isInRoom = false
+        isInGame = false
+        currentRoom = null
+        gameState = null
+    }
+
+    // --- Room Management ---
+
+    /**
+     * Create a new game room
+     */
+    fun createRoom(name: String, maxPlayers: Int = 4, gameMode: GameMode = GameMode.FREE_FOR_ALL, settings: RoomSettings = RoomSettings()) {
+        viewModelScope.launch {
+            try {
+                val token = authToken ?: return@launch
+                val request = CreateRoomRequest(name, maxPlayers, gameMode, settings)
+                val room = api.createRoom("Bearer $token", request)
+                currentRoom = room
+                isInRoom = true
+
+                // Join via WebSocket for real-time updates
+                webSocket?.joinRoom(room.id, createLocalPlayer(isHost = true))
+
+                Log.d(TAG, "Created room: ${room.id}")
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to create room", e)
+                errorMessage = "Failed to create room: ${e.message}"
+            }
+        }
+    }
+
+    /**
+     * Join an existing room
+     */
+    fun joinRoom(roomId: String, password: String? = null) {
+        viewModelScope.launch {
+            try {
+                val token = authToken ?: return@launch
+                val request = JoinRoomRequest(roomId, password)
+                val room = api.joinRoom("Bearer $token", roomId, request)
+                currentRoom = room
+                isInRoom = true
+
+                // Join via WebSocket for real-time updates
+                webSocket?.joinRoom(room.id, createLocalPlayer(isHost = false))
+
+                Log.d(TAG, "Joined room: ${room.id}")
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to join room", e)
+                errorMessage = "Failed to join room: ${e.message}"
+            }
+        }
+    }
+
+    /**
+     * Leave the current room
+     */
+    fun leaveRoom() {
+        viewModelScope.launch {
+            try {
+                val token = authToken ?: return@launch
+                val roomId = currentRoom?.id ?: return@launch
+
+                webSocket?.leaveRoom(roomId, localPlayerId)
+                api.leaveRoom("Bearer $token", roomId)
+
+                currentRoom = null
+                isInRoom = false
+                isReady = false
+                _chatHistory.clear()
+
+                Log.d(TAG, "Left room: $roomId")
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to leave room", e)
+            }
+        }
+    }
+
+    /**
+     * Toggle ready status
+     */
+    fun toggleReady() {
+        viewModelScope.launch {
+            try {
+                val token = authToken ?: return@launch
+                val roomId = currentRoom?.id ?: return@launch
+
+                isReady = !isReady
+                webSocket?.setReady(roomId, localPlayerId, isReady)
+                api.setReady("Bearer $token", roomId, isReady)
+
+                Log.d(TAG, "Ready status: $isReady")
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to set ready", e)
+                isReady = !isReady // Revert
+            }
+        }
+    }
+
+    /**
+     * Start the game (host only)
+     */
+    fun startGameAsHost() {
+        viewModelScope.launch {
+            try {
+                val token = authToken ?: return@launch
+                val roomId = currentRoom?.id ?: return@launch
+
+                api.startGame("Bearer $token", roomId)
+                Log.d(TAG, "Game starting...")
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to start game", e)
+                errorMessage = "Failed to start game: ${e.message}"
+            }
+        }
+    }
+
+    /**
+     * Refresh available rooms list
+     */
+    fun loadAvailableRooms(gameMode: GameMode? = null) {
+        viewModelScope.launch {
+            try {
+                val token = authToken ?: return@launch
+                val response = api.listRooms("Bearer $token", gameMode = gameMode, status = RoomStatus.WAITING)
+                availableRooms = response.rooms
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to load rooms", e)
+            }
+        }
+    }
+
+    // --- Matchmaking ---
+
+    /**
+     * Start matchmaking
+     */
+    fun startMatchmaking(gameMode: GameMode) {
+        viewModelScope.launch {
+            try {
+                val token = authToken ?: return@launch
+                isMatchmaking = true
+
+                val request = MatchmakingRequest(gameMode, playerStats?.skillRating)
+                val response = api.joinMatchmaking("Bearer $token", request)
+
+                if (response.status == MatchmakingStatus.FOUND && response.room != null) {
+                    isMatchmaking = false
+                    joinRoom(response.room.id)
+                } else {
+                    // Poll for match
+                    pollMatchmaking()
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to start matchmaking", e)
+                isMatchmaking = false
+                errorMessage = "Matchmaking failed: ${e.message}"
+            }
+        }
+    }
+
+    /**
+     * Cancel matchmaking
+     */
+    fun cancelMatchmaking() {
+        viewModelScope.launch {
+            try {
+                val token = authToken ?: return@launch
+                api.leaveMatchmaking("Bearer $token")
+                isMatchmaking = false
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to cancel matchmaking", e)
+            }
+        }
+    }
+
+    private fun pollMatchmaking() {
+        viewModelScope.launch {
+            while (isMatchmaking) {
+                try {
+                    val token = authToken ?: break
+                    val response = api.getMatchmakingStatus("Bearer $token")
+
+                    when (response.status) {
+                        MatchmakingStatus.FOUND -> {
+                            isMatchmaking = false
+                            response.room?.let { joinRoom(it.id) }
+                        }
+                        MatchmakingStatus.TIMEOUT, MatchmakingStatus.CANCELLED -> {
+                            isMatchmaking = false
+                            errorMessage = "Matchmaking timed out"
+                        }
+                        MatchmakingStatus.SEARCHING -> {
+                            delay(2000) // Poll every 2 seconds
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Matchmaking poll failed", e)
+                    break
+                }
+            }
+        }
+    }
+
+    // --- Game Input/State ---
+
+    /**
+     * Update local player input (call this from game loop)
+     */
+    fun updateInput(inputX: Float, inputY: Float, action: Int = 0) {
+        lastInputX = inputX
+        lastInputY = inputY
+        lastAction = action
+    }
+
+    private fun startGame() {
+        isInGame = true
+        startInputSending()
+        Log.d(TAG, "Game started!")
+    }
+
+    private fun startInputSending() {
+        inputJob?.cancel()
+        inputJob = viewModelScope.launch {
+            while (isActive && isInGame) {
+                val roomId = currentRoom?.id
+                if (roomId != null && connectionState == ConnectionState.CONNECTED) {
+                    webSocket?.sendPlayerInput(roomId, localPlayerId, lastInputX, lastInputY, lastAction)
+                    lastAction = 0 // Reset action after sending
+                }
+                delay(INPUT_SEND_RATE_MS)
+            }
+        }
+    }
+
+    private fun stopInputSending() {
+        inputJob?.cancel()
+        inputJob = null
+    }
+
+    private fun syncOtherPlayersToEngine() {
+        // This will be called from native side to get other players' positions
+        // The native code should poll this data
+    }
+
+    /**
+     * Get other players for native engine sync
+     */
+    fun getOtherPlayersForNative(): FloatArray {
+        // Format: [playerId_hash, x, y, rotation, health, ...]
+        val data = mutableListOf<Float>()
+        for (player in otherPlayers) {
+            data.add(player.playerId.hashCode().toFloat())
+            data.add(player.positionX)
+            data.add(player.positionY)
+            data.add(player.rotation)
+            data.add(player.health.toFloat())
+            data.add(if (player.isAlive) 1f else 0f)
+        }
+        return data.toFloatArray()
+    }
+
+    // --- Chat ---
+
+    /**
+     * Send a chat message
+     */
+    fun sendChatMessage(message: String) {
+        val roomId = currentRoom?.id ?: return
+        webSocket?.sendChat(roomId, localPlayerId, localPlayerName, message)
+    }
+
+    // --- Stats ---
+
+    private suspend fun loadPlayerStats() {
+        try {
+            val token = authToken ?: return
+            playerStats = api.getPlayerStats("Bearer $token")
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to load player stats", e)
+        }
+    }
+
+    // --- Helpers ---
+
+    private fun createLocalPlayer(isHost: Boolean): MultiplayerPlayer {
+        return MultiplayerPlayer(
+            id = localPlayerId,
+            displayName = localPlayerName,
+            isHost = isHost,
+            isReady = false
+        )
+    }
+
+    fun clearError() {
+        errorMessage = null
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        disconnect()
+    }
+}
+

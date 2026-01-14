@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -26,6 +27,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import com.example.game.auth.AuthRepository
+import com.example.game.multiplayer.MultiplayerApi
+import com.example.game.multiplayer.MultiplayerMenuScreen
+import com.example.game.multiplayer.MultiplayerViewModel
 import com.google.androidgamesdk.GameActivity
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -35,20 +40,45 @@ import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import kotlinx.serialization.json.Json
 import kotlinx.coroutines.launch
 
+private var json: Json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
 class MainActivity : GameActivity() {
+
+    private val serverUrl = "http://192.168.1.171:3000"
+
+    // Shared AuthRepository for the entire application
+    private val authRepository: AuthRepository by lazy {
+        AuthRepository(this)
+    }
+
+    // Shared OkHttpClient and Retrofit instance
+    private val okHttpClient: OkHttpClient by lazy {
+        val logging = HttpLoggingInterceptor().apply { level = HttpLoggingInterceptor.Level.BODY }
+        OkHttpClient.Builder().addInterceptor(logging).build()
+    }
+
+    private val retrofit: Retrofit by lazy {
+        Retrofit.Builder()
+            .baseUrl(serverUrl)
+            .client(okHttpClient)
+            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+            .build()
+    }
 
     private val viewModel: GameViewModel by viewModels {
         object : ViewModelProvider.Factory {
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                val logging = HttpLoggingInterceptor().apply { level = HttpLoggingInterceptor.Level.BODY }
-                val client = OkHttpClient.Builder().addInterceptor(logging).build()
-                val retrofit = Retrofit.Builder()
-                    .baseUrl("http://172.20.10.5:3000")
-                    .client(client)
-                    .addConverterFactory(Json { ignoreUnknownKeys = true }.asConverterFactory("application/json".toMediaType()))
-                    .build()
                 val api = retrofit.create(GameApi::class.java)
-                return GameViewModel(api) as T
+                return GameViewModel(api, authRepository) as T
+            }
+        }
+    }
+
+    private val multiplayerViewModel: MultiplayerViewModel by viewModels {
+        object : ViewModelProvider.Factory {
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                val api = retrofit.create(MultiplayerApi::class.java)
+                return MultiplayerViewModel(api, serverUrl, authRepository) as T
             }
         }
     }
@@ -79,18 +109,38 @@ class MainActivity : GameActivity() {
     @Composable
     fun LoginScreen() {
         val scope = rememberCoroutineScope()
+        var showGuestDialog by remember { mutableStateOf(false) }
+        var guestName by remember { mutableStateOf("") }
+
         Box(modifier = Modifier.fillMaxSize().background(Color(0xFF121212)), contentAlignment = Alignment.Center) {
             val ctx = this@MainActivity
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("C++ MAZE GAME", color = Color.White, fontSize = 32.sp, modifier = Modifier.padding(bottom = 40.dp))
                 if (viewModel.isConnecting) {
                     CircularProgressIndicator(color = Color.Cyan)
+                    Text("Connecting...", color = Color.Gray, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                 } else {
-                    Button(onClick = { viewModel.signIn(ctx, isSilent = false) }, colors = ButtonDefaults.buttonColors(containerColor = Color.White), modifier = Modifier.height(50.dp).fillMaxWidth(0.7f)) {
+                    Button(
+                        onClick = { viewModel.signIn(ctx, isSilent = false) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                        modifier = Modifier.height(50.dp).fillMaxWidth(0.7f)
+                    ) {
                         Text("Sign In with Google", color = Color.Black)
                     }
+
                     Spacer(modifier = Modifier.height(16.dp))
-                    TextButton(onClick = { 
+
+                    OutlinedButton(
+                        onClick = { showGuestDialog = true },
+                        modifier = Modifier.height(50.dp).fillMaxWidth(0.7f),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                    ) {
+                        Text("Play as Guest")
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    TextButton(onClick = {
                         viewModel.isGameStarted = true 
                         scope.launch {
                             viewModel.persistData(ctx)
@@ -101,30 +151,73 @@ class MainActivity : GameActivity() {
                 }
             }
         }
+
+        // Guest name dialog
+        if (showGuestDialog) {
+            AlertDialog(
+                onDismissRequest = { showGuestDialog = false },
+                title = { Text("Enter your name") },
+                text = {
+                    OutlinedTextField(
+                        value = guestName,
+                        onValueChange = { guestName = it },
+                        label = { Text("Display Name") },
+                        singleLine = true
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            if (guestName.isNotBlank()) {
+                                viewModel.signInAsGuest(guestName.trim(), this@MainActivity)
+                                showGuestDialog = false
+                            }
+                        }
+                    ) {
+                        Text("Play")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showGuestDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
     }
 
     @Composable
     fun GameUI() {
         var currentTab by remember { mutableIntStateOf(0) }
+        var showMultiplayer by remember { mutableStateOf(false) }
 
         Box(modifier = Modifier.fillMaxSize()) {
-            if (currentTab == 0) {
-                HUD(viewModel.coins, viewModel.multiplier, viewModel.drillCooldown, viewModel.activeUpgradeId)
-            }
+            // Multiplayer screen overlay
+            if (showMultiplayer) {
+                MultiplayerMenuScreen(
+                    viewModel = multiplayerViewModel,
+                    onBack = { showMultiplayer = false }
+                )
+            } else {
+                if (currentTab == 0) {
+                    HUD(viewModel.coins, viewModel.multiplier, viewModel.drillCooldown, viewModel.activeUpgradeId)
+                }
 
-            when (currentTab) {
-                1 -> ShopScreen(viewModel.coins)
-                2 -> BagScreen()
-            }
+                when (currentTab) {
+                    1 -> ShopScreen(viewModel.coins)
+                    2 -> BagScreen()
+                }
 
-            NavigationBar(
-                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(80.dp),
-                containerColor = Color.Black.copy(alpha = 0.5f),
-                contentColor = Color.White
-            ) {
-                NavigationBarItem(selected = currentTab == 0, onClick = { currentTab = 0 }, icon = { Icon(Icons.Default.Home, "Game") }, label = { Text("Game") })
-                NavigationBarItem(selected = currentTab == 1, onClick = { currentTab = 1 }, icon = { Icon(Icons.Default.ShoppingCart, "Shop") }, label = { Text("Shop") })
-                NavigationBarItem(selected = currentTab == 2, onClick = { currentTab = 2 }, icon = { Icon(Icons.Default.Person, "Bag") }, label = { Text("Bag") })
+                NavigationBar(
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(80.dp),
+                    containerColor = Color.Black.copy(alpha = 0.5f),
+                    contentColor = Color.White
+                ) {
+                    NavigationBarItem(selected = currentTab == 0, onClick = { currentTab = 0 }, icon = { Icon(Icons.Default.Home, "Game") }, label = { Text("Game") })
+                    NavigationBarItem(selected = currentTab == 1, onClick = { currentTab = 1 }, icon = { Icon(Icons.Default.ShoppingCart, "Shop") }, label = { Text("Shop") })
+                    NavigationBarItem(selected = currentTab == 2, onClick = { currentTab = 2 }, icon = { Icon(Icons.Default.Person, "Bag") }, label = { Text("Bag") })
+                    NavigationBarItem(selected = false, onClick = { showMultiplayer = true }, icon = { Icon(Icons.Default.PlayArrow, "Multiplayer") }, label = { Text("Online") })
+                }
             }
         }
     }
@@ -211,13 +304,30 @@ class MainActivity : GameActivity() {
             val ctx = this@MainActivity
             Column(modifier = Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("MY BAG", color = Color.White, fontSize = 32.sp, modifier = Modifier.padding(bottom = 20.dp))
-                if (!viewModel.isAuthenticated) {
+
+                // Auth status section
+                if (viewModel.isAuthenticated) {
+                    Text(
+                        "Signed in as: ${viewModel.playerName}",
+                        color = Color.Green,
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                    TextButton(onClick = { viewModel.signOut(ctx) }) {
+                        Text("Sign Out", color = Color.Red.copy(alpha = 0.7f))
+                    }
+                } else {
                     Text("You are playing offline.", color = Color.Yellow, fontSize = 12.sp)
                     Button(onClick = { viewModel.signIn(ctx, isSilent = false) }) { Text("Sign In to Sync") }
-                    Spacer(modifier = Modifier.height(20.dp))
                 }
+
+                Spacer(modifier = Modifier.height(20.dp))
+
+                // Owned items
                 val owned = viewModel.itemsList.filter { it.isOwned.value }
-                if (owned.isEmpty()) Text("Your bag is empty", color = Color.Gray)
+                if (owned.isEmpty()) {
+                    Text("Your bag is empty", color = Color.Gray)
+                }
                 owned.forEach { item ->
                     val isActive = if (item.upgradeId != 0) viewModel.activeUpgradeId == item.upgradeId else viewModel.activeSkinId == item.id
                     Button(
