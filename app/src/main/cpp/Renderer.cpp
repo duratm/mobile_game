@@ -15,6 +15,7 @@
 #include "Shader.h"
 #include "Utility.h"
 #include "TextureAsset.h"
+#include "Multiplayer.h"
 
 //! executes glGetString and outputs the result to logcat
 #define PRINT_GL_STRING(s) {aout << #s": "<< glGetString(s) << std::endl;}
@@ -201,6 +202,25 @@ void Renderer::render() {
     shader_->setScale(1.0f, 1.0f);
     shader_->setRotation(playerRotation_);
     shader_->drawModel(*playerModel_);
+
+    // Draw Remote Players (Multiplayer)
+    if (MultiplayerState::getInstance().isInGame()) {
+        auto remotePlayers = MultiplayerState::getInstance().getRemotePlayers();
+        for (const auto& remotePlayer : remotePlayers) {
+            if (remotePlayer.isAlive) {
+                shader_->setIsCircle(false);
+                shader_->setColor(remotePlayer.colorR, remotePlayer.colorG, remotePlayer.colorB, remotePlayer.colorA);
+                shader_->setScale(1.0f, 1.0f);
+                shader_->setRotation(remotePlayer.rotation);
+
+                // Calculate position relative to camera (local player)
+                float relX = remotePlayer.positionX - camPos.x;
+                float relY = remotePlayer.positionY - camPos.y;
+                shader_->setOffset(relX, relY);
+                shader_->drawModel(*playerModel_);
+            }
+        }
+    }
 
     // Draw Joystick
     if (joystickActive_) {
@@ -512,7 +532,13 @@ void Renderer::checkPortal(float x, float y) {
 }
 
 void Renderer::updatePhysics() {
-    if (!joystickActive_) return;
+    if (!joystickActive_) {
+        // Update multiplayer state even when not moving (send current position)
+        if (MultiplayerState::getInstance().isInGame()) {
+            MultiplayerState::getInstance().setLocalInput(circlePosition_.x, circlePosition_.y, 0);
+        }
+        return;
+    }
     float speed = 0.12f;
     float dx = joystickStick_.x / joystickBaseRadius_;
     float dy = joystickStick_.y / joystickBaseRadius_;
@@ -530,6 +556,12 @@ void Renderer::updatePhysics() {
         circlePosition_.y = nextY;
     }
     
+    // Sync local player position to multiplayer state
+    if (MultiplayerState::getInstance().isInGame()) {
+        int action = abilityActive_ ? 1 : 0;
+        MultiplayerState::getInstance().setLocalInput(circlePosition_.x, circlePosition_.y, action);
+    }
+
     checkPortal(circlePosition_.x, circlePosition_.y);
 }
 

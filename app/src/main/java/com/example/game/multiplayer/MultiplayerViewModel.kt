@@ -491,6 +491,12 @@ class MultiplayerViewModel(
                 // Stop input sending first
                 stopInputSending()
 
+                // Cleanup native multiplayer state
+                if (isInGame) {
+                    MultiplayerBridge.endGame()
+                }
+                MultiplayerBridge.cleanup()
+
                 webSocket?.leaveRoom(roomId, localPlayerId)
                 api.leaveRoom("Bearer $token", roomId)
 
@@ -508,6 +514,17 @@ class MultiplayerViewModel(
                 Log.e(TAG, "Failed to leave room", e)
                 // Still reset local state even if API call fails
                 stopInputSending()
+
+                // Cleanup native multiplayer state
+                try {
+                    if (isInGame) {
+                        MultiplayerBridge.endGame()
+                    }
+                    MultiplayerBridge.cleanup()
+                } catch (bridgeError: Exception) {
+                    Log.e(TAG, "Failed to cleanup native bridge", bridgeError)
+                }
+
                 currentRoom = null
                 isInRoom = false
                 isInGame = false
@@ -703,6 +720,15 @@ class MultiplayerViewModel(
 
     private fun startGame() {
         isInGame = true
+
+        // Setup native multiplayer session
+        currentRoom?.let { room ->
+            val timeLimit = room.settings.timeLimit
+            MultiplayerBridge.setupSession(room.id, localPlayerId, timeLimit)
+            MultiplayerBridge.startGame()
+            Log.d(TAG, "Native multiplayer session started for room: ${room.id}")
+        }
+
         startInputSending()
         Log.d(TAG, "Game started!")
     }
@@ -713,8 +739,15 @@ class MultiplayerViewModel(
             while (isActive && isInGame) {
                 val roomId = currentRoom?.id
                 if (roomId != null && connectionState == ConnectionState.CONNECTED) {
-                    webSocket?.sendPlayerInput(roomId, localPlayerId, lastInputX, lastInputY, lastAction)
-                    lastAction = 0 // Reset action after sending
+                    // Get input from native engine
+                    val nativeInput = MultiplayerBridge.getLocalInput()
+                    webSocket?.sendPlayerInput(
+                        roomId,
+                        localPlayerId,
+                        nativeInput.inputX,
+                        nativeInput.inputY,
+                        nativeInput.action
+                    )
                 }
                 delay(INPUT_SEND_RATE_MS)
             }
@@ -727,8 +760,11 @@ class MultiplayerViewModel(
     }
 
     private fun syncOtherPlayersToEngine() {
-        // This will be called from native side to get other players' positions
-        // The native code should poll this data
+        // Sync other players to native engine using the bridge
+        if (otherPlayers.isNotEmpty()) {
+            MultiplayerBridge.syncRemotePlayers(otherPlayers)
+            Log.d(TAG, "Synced ${otherPlayers.size} remote players to native engine")
+        }
     }
 
     /**
