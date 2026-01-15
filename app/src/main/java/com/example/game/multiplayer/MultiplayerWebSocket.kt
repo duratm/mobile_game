@@ -48,6 +48,9 @@ class MultiplayerWebSocket(
     private val _playerReadyChanged = MutableSharedFlow<PlayerReadyChangedMessage>(replay = 0, extraBufferCapacity = 16)
     val playerReadyChanged: SharedFlow<PlayerReadyChangedMessage> = _playerReadyChanged.asSharedFlow()
 
+    private val _gameStarted = MutableSharedFlow<GameStartedMessage>(replay = 0, extraBufferCapacity = 16)
+    val gameStarted: SharedFlow<GameStartedMessage> = _gameStarted.asSharedFlow()
+
     private val _gameStateUpdates = MutableSharedFlow<MultiplayerGameState>(replay = 1, extraBufferCapacity = 64)
     val gameStateUpdates: SharedFlow<MultiplayerGameState> = _gameStateUpdates.asSharedFlow()
 
@@ -260,6 +263,16 @@ class MultiplayerWebSocket(
                     _playerReadyChanged.emit(message)
                     _incomingMessages.emit(message)
                     Log.d(TAG, "Player ready changed: ${message.playerId} -> ${message.isReady}")
+                }
+                "game_started" -> {
+                    val message = json.decodeFromString(GameStartedMessage.serializer(), text)
+                    _gameStarted.emit(message)
+                    _incomingMessages.emit(message)
+                    // Also emit initial game state if provided
+                    message.initialState?.let { _gameStateUpdates.emit(it) }
+                    // Also emit room update if provided
+                    message.room?.let { _roomUpdates.emit(it) }
+                    Log.d(TAG, "Game started for room: ${message.roomId}")
                 }
                 "chat" -> {
                     val message = json.decodeFromString(ChatMessage.serializer(), text)

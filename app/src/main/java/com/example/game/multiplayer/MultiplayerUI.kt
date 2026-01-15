@@ -32,10 +32,29 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun MultiplayerMenuScreen(
     viewModel: MultiplayerViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onGameStart: (() -> Unit)? = null
 ) {
     var showCreateRoom by remember { mutableStateOf(false) }
     var showMatchmaking by remember { mutableStateOf(false) }
+
+    // Observe isInGame and trigger callback when game starts
+    LaunchedEffect(viewModel.isInGame) {
+        if (viewModel.isInGame) {
+            onGameStart?.invoke()
+        }
+    }
+
+    // If in game, only show the minimal in-game HUD overlay
+    if (viewModel.isInGame) {
+        MultiplayerInGameScreen(
+            viewModel = viewModel,
+            onLeaveGame = {
+                viewModel.leaveRoom()
+            }
+        )
+        return
+    }
 
     Box(
         modifier = Modifier
@@ -51,6 +70,24 @@ fun MultiplayerMenuScreen(
             return@Box
         }
 
+        // Show lobby screen if in room
+        if (viewModel.isInRoom) {
+            viewModel.currentRoom?.let { room ->
+                LobbyScreen(
+                    room = room,
+                    localPlayerId = viewModel.localPlayerId,
+                    isReady = viewModel.isReady,
+                    chatHistory = viewModel.chatHistory,
+                    onToggleReady = { viewModel.toggleReady() },
+                    onStartGame = { viewModel.startGameAsHost() },
+                    onLeaveRoom = { viewModel.leaveRoom() },
+                    onSendChat = { viewModel.sendChatMessage(it) }
+                )
+            }
+            return@Box
+        }
+
+        // Main menu content (when not in room and not in game)
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -101,7 +138,7 @@ fun MultiplayerMenuScreen(
             }
 
             // Main menu buttons
-            if (!viewModel.isInRoom && !viewModel.isMatchmaking) {
+            if (!viewModel.isMatchmaking) {
                 MultiplayerMenuButtons(
                     onQuickPlay = { showMatchmaking = true },
                     onCreateRoom = { showCreateRoom = true },
@@ -183,22 +220,6 @@ fun MultiplayerMenuScreen(
                     showMatchmaking = false
                 }
             )
-        }
-
-        // Room/Lobby screen
-        if (viewModel.isInRoom && !viewModel.isInGame) {
-            viewModel.currentRoom?.let { room ->
-                LobbyScreen(
-                    room = room,
-                    localPlayerId = viewModel.localPlayerId,
-                    isReady = viewModel.isReady,
-                    chatHistory = viewModel.chatHistory,
-                    onToggleReady = { viewModel.toggleReady() },
-                    onStartGame = { viewModel.startGameAsHost() },
-                    onLeaveRoom = { viewModel.leaveRoom() },
-                    onSendChat = { viewModel.sendChatMessage(it) }
-                )
-            }
         }
     }
 }
@@ -914,6 +935,261 @@ fun StatItem(label: String, value: String) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(value, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
         Text(label, color = Color.Gray, fontSize = 12.sp)
+    }
+}
+
+/**
+ * In-game multiplayer screen overlay
+ * Shows game status, other players, and chat during multiplayer game
+ */
+@Composable
+fun MultiplayerInGameScreen(
+    viewModel: MultiplayerViewModel,
+    onLeaveGame: () -> Unit
+) {
+    var showChat by remember { mutableStateOf(false) }
+    var chatMessage by remember { mutableStateOf("") }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Transparent)
+    ) {
+        // Top bar with game info
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.5f))
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .align(Alignment.TopCenter),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Room name and player count
+            Column {
+                Text(
+                    viewModel.currentRoom?.name ?: "Game",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+                Text(
+                    "${viewModel.otherPlayers.size + 1} players",
+                    color = Color.Gray,
+                    fontSize = 12.sp
+                )
+            }
+
+            // Game mode
+            viewModel.currentRoom?.let { room ->
+                Text(
+                    room.gameMode.name.replace("_", " "),
+                    color = Color(0xFF00D4AA),
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 14.sp
+                )
+            }
+
+            // Leave button
+            IconButton(
+                onClick = onLeaveGame,
+                modifier = Modifier
+                    .background(Color.Red.copy(alpha = 0.3f), CircleShape)
+            ) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = "Leave Game",
+                    tint = Color.White
+                )
+            }
+        }
+
+        // Other players list (right side)
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 8.dp, top = 60.dp)
+                .width(150.dp)
+        ) {
+            Text(
+                "Players",
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(bottom = 4.dp)
+            )
+            viewModel.otherPlayers.forEach { player ->
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (player.isAlive) Color(0xFF2D2D44).copy(alpha = 0.8f)
+                        else Color.Red.copy(alpha = 0.3f)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Health indicator
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(
+                                    if (player.isAlive) Color.Green else Color.Red,
+                                    CircleShape
+                                )
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                player.playerId.take(8),
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                maxLines = 1
+                            )
+                            Text(
+                                "HP: ${player.health}",
+                                color = if (player.isAlive) Color.Green else Color.Red,
+                                fontSize = 10.sp
+                            )
+                        }
+                        Text(
+                            "${player.score}",
+                            color = Color.Yellow,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        // Chat toggle button
+        IconButton(
+            onClick = { showChat = !showChat },
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(16.dp)
+                .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.Send,
+                contentDescription = "Chat",
+                tint = Color.White
+            )
+        }
+
+        // Chat panel
+        AnimatedVisibility(
+            visible = showChat,
+            enter = slideInHorizontally() + fadeIn(),
+            exit = slideOutHorizontally() + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 16.dp, bottom = 72.dp)
+        ) {
+            Card(
+                modifier = Modifier
+                    .width(300.dp)
+                    .height(200.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A2E).copy(alpha = 0.9f))
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Chat messages
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(8.dp),
+                        reverseLayout = true
+                    ) {
+                        items(viewModel.chatHistory.reversed()) { msg ->
+                            Text(
+                                "${msg.playerName}: ${msg.message}",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(vertical = 2.dp)
+                            )
+                        }
+                    }
+
+                    // Chat input
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = chatMessage,
+                            onValueChange = { chatMessage = it },
+                            modifier = Modifier.weight(1f),
+                            placeholder = { Text("Message...", color = Color.Gray, fontSize = 12.sp) },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White,
+                                focusedBorderColor = Color(0xFF00D4AA),
+                                unfocusedBorderColor = Color.Gray
+                            ),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(
+                                onSend = {
+                                    if (chatMessage.isNotBlank()) {
+                                        viewModel.sendChatMessage(chatMessage)
+                                        chatMessage = ""
+                                    }
+                                }
+                            )
+                        )
+                        IconButton(
+                            onClick = {
+                                if (chatMessage.isNotBlank()) {
+                                    viewModel.sendChatMessage(chatMessage)
+                                    chatMessage = ""
+                                }
+                            }
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "Send",
+                                tint = Color(0xFF00D4AA)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Connection status indicator
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 60.dp, end = 8.dp)
+                .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .background(
+                        when (viewModel.connectionState) {
+                            ConnectionState.CONNECTED -> Color.Green
+                            ConnectionState.CONNECTING, ConnectionState.RECONNECTING -> Color.Yellow
+                            else -> Color.Red
+                        },
+                        CircleShape
+                    )
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                viewModel.connectionState.name,
+                color = Color.White,
+                fontSize = 10.sp
+            )
+        }
     }
 }
 

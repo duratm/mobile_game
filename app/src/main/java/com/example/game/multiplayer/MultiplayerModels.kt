@@ -211,6 +211,14 @@ data class RoomUpdateMessage(
     val room: GameRoom
 ) : WebSocketMessage()
 
+@Serializable
+data class GameStartedMessage(
+    override val type: String = "game_started",
+    val roomId: String,
+    val room: GameRoom? = null,
+    val initialState: MultiplayerGameState? = null
+) : WebSocketMessage()
+
 // --- API Request/Response models ---
 
 @Serializable

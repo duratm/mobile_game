@@ -336,6 +336,26 @@ class MultiplayerViewModel(
                 }
             }
 
+            // Observe game started events
+            viewModelScope.launch {
+                ws.gameStarted.collect { message ->
+                    Log.d(TAG, "Game started event received for room: ${message.roomId}")
+                    // Update room status if room data is provided
+                    message.room?.let { room ->
+                        currentRoom = room.copy(status = RoomStatus.IN_PROGRESS)
+                    } ?: run {
+                        // If no room data, just update current room status
+                        currentRoom?.let { room ->
+                            currentRoom = room.copy(status = RoomStatus.IN_PROGRESS)
+                        }
+                    }
+                    // Start the game
+                    if (!isInGame) {
+                        startGame()
+                    }
+                }
+            }
+
             // Observe game state updates
             viewModelScope.launch {
                 ws.gameStateUpdates.collect { state ->
@@ -468,17 +488,33 @@ class MultiplayerViewModel(
                 val token = authToken ?: return@launch
                 val roomId = currentRoom?.id ?: return@launch
 
+                // Stop input sending first
+                stopInputSending()
+
                 webSocket?.leaveRoom(roomId, localPlayerId)
                 api.leaveRoom("Bearer $token", roomId)
 
+                // Reset all room and game state
                 currentRoom = null
                 isInRoom = false
+                isInGame = false
                 isReady = false
+                gameState = null
+                otherPlayers = emptyList()
                 _chatHistory.clear()
 
                 Log.d(TAG, "Left room: $roomId")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to leave room", e)
+                // Still reset local state even if API call fails
+                stopInputSending()
+                currentRoom = null
+                isInRoom = false
+                isInGame = false
+                isReady = false
+                gameState = null
+                otherPlayers = emptyList()
+                _chatHistory.clear()
             }
         }
     }
@@ -539,8 +575,27 @@ class MultiplayerViewModel(
                 val token = authToken ?: return@launch
                 val roomId = currentRoom?.id ?: return@launch
 
+                Log.d(TAG, "Starting game for room: $roomId")
+
+                // Make API call to start game
                 api.startGame("Bearer $token", roomId)
-                Log.d(TAG, "Game starting...")
+                Log.d(TAG, "Game start API call successful")
+
+                // Update local room status immediately (server should also send room_update or game_started)
+                currentRoom?.let { room ->
+                    currentRoom = room.copy(status = RoomStatus.IN_PROGRESS)
+                    Log.d(TAG, "Room status updated to IN_PROGRESS locally")
+                }
+
+                // Start the game locally (this will be confirmed by WebSocket message)
+                // Adding a small delay to allow WebSocket message to arrive first
+                delay(500)
+
+                // If game hasn't started from WebSocket message, start it now
+                if (!isInGame) {
+                    Log.d(TAG, "Starting game locally (WebSocket message not received)")
+                    startGame()
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start game", e)
                 errorMessage = "Failed to start game: ${e.message}"

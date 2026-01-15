@@ -191,18 +191,44 @@ class MainActivity : GameActivity() {
         var currentTab by remember { mutableIntStateOf(0) }
         var showMultiplayer by remember { mutableStateOf(false) }
 
+        // Check if we're in a multiplayer game
+        val isInMultiplayerGame = multiplayerViewModel.isInGame
+
         Box(modifier = Modifier.fillMaxSize()) {
-            // Multiplayer screen overlay
-            if (showMultiplayer) {
-                MultiplayerMenuScreen(
-                    viewModel = multiplayerViewModel,
-                    onBack = { showMultiplayer = false }
-                )
-            } else {
-                if (currentTab == 0) {
+            // Always show the game content when in a multiplayer game or on the game tab
+            if (isInMultiplayerGame || (!showMultiplayer && currentTab == 0)) {
+                // Game rendering happens in native layer, just show HUD
+                if (!isInMultiplayerGame) {
                     HUD(viewModel.coins, viewModel.multiplier, viewModel.drillCooldown, viewModel.activeUpgradeId)
                 }
+            }
 
+            // Show multiplayer in-game HUD overlay when playing multiplayer
+            if (isInMultiplayerGame) {
+                MultiplayerMenuScreen(
+                    viewModel = multiplayerViewModel,
+                    onBack = {
+                        // Leave game and go back to menu
+                        multiplayerViewModel.leaveRoom()
+                        showMultiplayer = false
+                    },
+                    onGameStart = {
+                        // Game started - the MultiplayerInGameScreen will show as overlay
+                    }
+                )
+            }
+            // Show full multiplayer menu/lobby when not in game
+            else if (showMultiplayer) {
+                MultiplayerMenuScreen(
+                    viewModel = multiplayerViewModel,
+                    onBack = { showMultiplayer = false },
+                    onGameStart = {
+                        // Game is starting - will switch to in-game overlay
+                    }
+                )
+            }
+            // Show regular UI when not in multiplayer
+            else {
                 when (currentTab) {
                     1 -> ShopScreen(viewModel.coins)
                     2 -> BagScreen()
