@@ -114,6 +114,9 @@ class MultiplayerViewModel(
                         // Load initial data
                         loadPlayerStats()
                         loadAvailableRooms()
+
+                        // Connect to WebSocket for real-time updates
+                        connect()
                     }
                     is AuthState.TokenExpired -> {
                         // Try to silently refresh
@@ -125,6 +128,8 @@ class MultiplayerViewModel(
                         localPlayerId = ""
                         localPlayerName = ""
                         isAuthenticated = false
+                        // Disconnect WebSocket when unauthenticated
+                        disconnect()
                     }
                 }
             }
@@ -277,9 +282,56 @@ class MultiplayerViewModel(
             // Observe room updates
             viewModelScope.launch {
                 ws.roomUpdates.collect { room ->
-                    currentRoom = room
+                    // Use copy() to create a new object instance and trigger recomposition
+                    currentRoom = room.copy()
+                    Log.d(TAG, "Room updated: ${room.players.size} players, status: ${room.status}")
                     if (room.status == RoomStatus.IN_PROGRESS && !isInGame) {
                         startGame()
+                    }
+                }
+            }
+
+            // Observe player joined events
+            viewModelScope.launch {
+                ws.playerJoined.collect { message ->
+                    currentRoom?.let { room ->
+                        // Add new player and create new room instance
+                        val updatedPlayers = room.players.toMutableList()
+                        if (updatedPlayers.none { it.id == message.player.id }) {
+                            updatedPlayers.add(message.player)
+                        }
+                        currentRoom = room.copy(players = updatedPlayers.toList())
+                        Log.d(TAG, "Player joined: ${message.player.displayName}, total: ${updatedPlayers.size}")
+                    }
+                }
+            }
+
+            // Observe player left events
+            viewModelScope.launch {
+                ws.playerLeft.collect { message ->
+                    currentRoom?.let { room ->
+                        // Remove player and create new room instance
+                        val updatedPlayers = room.players.filter { it.id != message.playerId }
+                        currentRoom = room.copy(players = updatedPlayers)
+                        Log.d(TAG, "Player left: ${message.playerId}, remaining: ${updatedPlayers.size}")
+                    }
+                }
+            }
+
+            // Observe player ready changed events
+            viewModelScope.launch {
+                ws.playerReadyChanged.collect { message ->
+                    currentRoom?.let { room ->
+                        // Update player ready state and create new room instance
+                        val updatedPlayers = room.players.map { player ->
+                            if (player.id == message.playerId) {
+                                player.copy(isReady = message.isReady)
+                            } else {
+                                player
+                            }
+                        }
+                        currentRoom = room.copy(players = updatedPlayers)
+                        Log.d(TAG, "Player ${message.playerId} ready: ${message.isReady}")
                     }
                 }
             }
@@ -321,6 +373,16 @@ class MultiplayerViewModel(
         isInGame = false
         currentRoom = null
         gameState = null
+        connectionState = ConnectionState.DISCONNECTED
+    }
+
+    /**
+     * Ensure WebSocket is connected, connect if not
+     */
+    private fun ensureConnected() {
+        if (webSocket == null || connectionState != ConnectionState.CONNECTED) {
+            connect()
+        }
     }
 
     // --- Room Management ---
@@ -332,13 +394,26 @@ class MultiplayerViewModel(
         viewModelScope.launch {
             try {
                 val token = authToken ?: return@launch
+
+                // Ensure WebSocket is connected
+                ensureConnected()
+
                 val request = CreateRoomRequest(name, maxPlayers, gameMode, settings)
                 val room = api.createRoom("Bearer $token", request)
-                currentRoom = room
+
+                // Ensure local player is in the room
+                val localPlayer = createLocalPlayer(isHost = true)
+                val playersWithLocal = if (room.players.none { it.id == localPlayerId }) {
+                    room.players + localPlayer
+                } else {
+                    room.players
+                }
+                currentRoom = room.copy(players = playersWithLocal)
                 isInRoom = true
+                isReady = false
 
                 // Join via WebSocket for real-time updates
-                webSocket?.joinRoom(room.id, createLocalPlayer(isHost = true))
+                webSocket?.joinRoom(room.id, localPlayer)
 
                 Log.d(TAG, "Created room: ${room.id}")
             } catch (e: Exception) {
@@ -355,13 +430,26 @@ class MultiplayerViewModel(
         viewModelScope.launch {
             try {
                 val token = authToken ?: return@launch
+
+                // Ensure WebSocket is connected
+                ensureConnected()
+
                 val request = JoinRoomRequest(roomId, password)
                 val room = api.joinRoom("Bearer $token", roomId, request)
-                currentRoom = room
+
+                // Ensure local player is in the room
+                val localPlayer = createLocalPlayer(isHost = false)
+                val playersWithLocal = if (room.players.none { it.id == localPlayerId }) {
+                    room.players + localPlayer
+                } else {
+                    room.players
+                }
+                currentRoom = room.copy(players = playersWithLocal)
                 isInRoom = true
+                isReady = false
 
                 // Join via WebSocket for real-time updates
-                webSocket?.joinRoom(room.id, createLocalPlayer(isHost = false))
+                webSocket?.joinRoom(room.id, localPlayer)
 
                 Log.d(TAG, "Joined room: ${room.id}")
             } catch (e: Exception) {
@@ -404,7 +492,21 @@ class MultiplayerViewModel(
                 val token = authToken ?: return@launch
                 val roomId = currentRoom?.id ?: return@launch
 
-                isReady = !isReady
+                val newReadyState = !isReady
+                isReady = newReadyState
+
+                // Update local room state immediately for responsive UI
+                currentRoom?.let { room ->
+                    val updatedPlayers = room.players.map { player ->
+                        if (player.id == localPlayerId) {
+                            player.copy(isReady = newReadyState)
+                        } else {
+                            player
+                        }
+                    }
+                    currentRoom = room.copy(players = updatedPlayers)
+                }
+
                 webSocket?.setReady(roomId, localPlayerId, isReady)
                 api.setReady("Bearer $token", roomId, isReady)
 
@@ -412,6 +514,18 @@ class MultiplayerViewModel(
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to set ready", e)
                 isReady = !isReady // Revert
+
+                // Revert local room state
+                currentRoom?.let { room ->
+                    val updatedPlayers = room.players.map { player ->
+                        if (player.id == localPlayerId) {
+                            player.copy(isReady = isReady)
+                        } else {
+                            player
+                        }
+                    }
+                    currentRoom = room.copy(players = updatedPlayers)
+                }
             }
         }
     }

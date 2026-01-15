@@ -44,7 +44,7 @@ private var json: Json = Json { ignoreUnknownKeys = true; encodeDefaults = true 
 
 class MainActivity : GameActivity() {
 
-    private val serverUrl = "http://192.168.1.171:3000"
+    private val serverUrl = "http://172.20.10.5:3000"
 
     // Shared AuthRepository for the entire application
     private val authRepository: AuthRepository by lazy {

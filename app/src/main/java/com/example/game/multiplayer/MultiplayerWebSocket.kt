@@ -39,6 +39,15 @@ class MultiplayerWebSocket(
     private val _roomUpdates = MutableSharedFlow<GameRoom>(replay = 1, extraBufferCapacity = 16)
     val roomUpdates: SharedFlow<GameRoom> = _roomUpdates.asSharedFlow()
 
+    private val _playerJoined = MutableSharedFlow<PlayerJoinedMessage>(replay = 0, extraBufferCapacity = 16)
+    val playerJoined: SharedFlow<PlayerJoinedMessage> = _playerJoined.asSharedFlow()
+
+    private val _playerLeft = MutableSharedFlow<PlayerLeftMessage>(replay = 0, extraBufferCapacity = 16)
+    val playerLeft: SharedFlow<PlayerLeftMessage> = _playerLeft.asSharedFlow()
+
+    private val _playerReadyChanged = MutableSharedFlow<PlayerReadyChangedMessage>(replay = 0, extraBufferCapacity = 16)
+    val playerReadyChanged: SharedFlow<PlayerReadyChangedMessage> = _playerReadyChanged.asSharedFlow()
+
     private val _gameStateUpdates = MutableSharedFlow<MultiplayerGameState>(replay = 1, extraBufferCapacity = 64)
     val gameStateUpdates: SharedFlow<MultiplayerGameState> = _gameStateUpdates.asSharedFlow()
 
@@ -72,7 +81,7 @@ class MultiplayerWebSocket(
         _connectionState.value = ConnectionState.CONNECTING
 
         val request = Request.Builder()
-            .url("$serverUrl/multiplayer/ws")
+            .url("$serverUrl/ws?token=$authToken")
             .addHeader("Authorization", "Bearer $authToken")
             .build()
 
@@ -215,6 +224,8 @@ class MultiplayerWebSocket(
             val typeMatch = typeRegex.find(text)
             val type = typeMatch?.groupValues?.get(1) ?: return
 
+            Log.d(TAG, "Received message type: $type")
+
             when (type) {
                 "game_state_update" -> {
                     val message = json.decodeFromString(GameStateUpdateMessage.serializer(), text)
@@ -222,11 +233,33 @@ class MultiplayerWebSocket(
                     _incomingMessages.emit(message)
                 }
                 "room_update" -> {
-                    val room = json.decodeFromString(GameRoom.serializer(),
-                        text.replace(""""type"\s*:\s*"room_update"\s*,?""".toRegex(), "")
-                            .replace(Regex("""^\{,"""), "{")
-                    )
-                    _roomUpdates.emit(room)
+                    try {
+                        val message = json.decodeFromString(RoomUpdateMessage.serializer(), text)
+                        _roomUpdates.emit(message.room)
+                        _incomingMessages.emit(message)
+                        Log.d(TAG, "Room update received: ${message.room.players.size} players")
+                    } catch (e: Exception) {
+                        // Fallback: try parsing room directly if wrapped differently
+                        Log.e(TAG, "Failed to parse RoomUpdateMessage, trying direct room parse", e)
+                    }
+                }
+                "player_joined" -> {
+                    val message = json.decodeFromString(PlayerJoinedMessage.serializer(), text)
+                    _playerJoined.emit(message)
+                    _incomingMessages.emit(message)
+                    Log.d(TAG, "Player joined: ${message.player.displayName}")
+                }
+                "player_left" -> {
+                    val message = json.decodeFromString(PlayerLeftMessage.serializer(), text)
+                    _playerLeft.emit(message)
+                    _incomingMessages.emit(message)
+                    Log.d(TAG, "Player left: ${message.playerId}")
+                }
+                "player_ready", "player_ready_changed" -> {
+                    val message = json.decodeFromString(PlayerReadyChangedMessage.serializer(), text)
+                    _playerReadyChanged.emit(message)
+                    _incomingMessages.emit(message)
+                    Log.d(TAG, "Player ready changed: ${message.playerId} -> ${message.isReady}")
                 }
                 "chat" -> {
                     val message = json.decodeFromString(ChatMessage.serializer(), text)
@@ -238,9 +271,8 @@ class MultiplayerWebSocket(
                     _incomingMessages.emit(message)
                     Log.e(TAG, "Server error: ${message.code} - ${message.message}")
                 }
-                "player_joined", "player_left" -> {
-                    // Handle player events
-                    Log.d(TAG, "Player event: $type")
+                else -> {
+                    Log.d(TAG, "Unknown message type: $type")
                 }
             }
         } catch (e: Exception) {

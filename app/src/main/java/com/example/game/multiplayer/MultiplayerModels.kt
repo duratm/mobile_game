@@ -183,6 +183,34 @@ data class ErrorMessage(
     val message: String
 ) : WebSocketMessage()
 
+@Serializable
+data class PlayerJoinedMessage(
+    override val type: String = "player_joined",
+    val roomId: String,
+    val player: MultiplayerPlayer
+) : WebSocketMessage()
+
+@Serializable
+data class PlayerLeftMessage(
+    override val type: String = "player_left",
+    val roomId: String,
+    val playerId: String
+) : WebSocketMessage()
+
+@Serializable
+data class PlayerReadyChangedMessage(
+    override val type: String = "player_ready_changed",
+    val roomId: String,
+    val playerId: String,
+    val isReady: Boolean
+) : WebSocketMessage()
+
+@Serializable
+data class RoomUpdateMessage(
+    override val type: String = "room_update",
+    val room: GameRoom
+) : WebSocketMessage()
+
 // --- API Request/Response models ---
 
 @Serializable
