@@ -108,6 +108,9 @@ private:
     void fireProjectile();
     void processAbility();
 
+    // Multiplayer (Server-Authoritative)
+    void updateMultiplayerState();
+
     // Helper for map access
     int getMapCell(int i, int j) const;
     void setMapCell(int i, int j, int value);

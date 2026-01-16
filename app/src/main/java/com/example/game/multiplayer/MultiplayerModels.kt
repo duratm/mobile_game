@@ -57,19 +57,90 @@ data class RoomSettings(
     val password: String? = null,
     val timeLimit: Int = 300, // seconds
     val scoreLimit: Int = 100,
-    val mapId: Int = 1
+    val mapId: Int = 1,
+    val mapWidth: Int = 40,
+    val mapHeight: Int = 40,
+    val enemyCount: Int = 5,
+    val coinCount: Int = 20,
+    val enableBoss: Boolean = false,
+    val tickRate: Int = 20
 )
 
 /**
- * Real-time game state for synchronization
+ * Real-time game state for synchronization (Server-Authoritative)
  */
 @Serializable
 data class MultiplayerGameState(
     val roomId: String,
     val timestamp: Long,
+    val tick: Int = 0,
+    val gameTime: Float = 0f,
+    val timeRemaining: Float = 0f,
+    val status: String = "PLAYING", // PLAYING, PAUSED, FINISHED
+    val map: MapState? = null, // Only sent at game start
+    val mapChanges: List<MapCell> = emptyList(), // Delta updates
     val players: List<PlayerState>,
-    val gameObjects: List<GameObjectState> = emptyList(),
-    val events: List<GameEvent> = emptyList()
+    val enemies: List<EnemyState> = emptyList(),
+    val projectiles: List<ProjectileState> = emptyList(),
+    val events: List<ServerGameEvent> = emptyList()
+)
+
+/**
+ * Map cell for server-generated map
+ */
+@Serializable
+data class MapCell(
+    val x: Int,
+    val y: Int,
+    val type: Int // 0=empty, 1=wall, 2=portal, 3=coin, 4=red_portal
+)
+
+/**
+ * Full map state sent at game start
+ */
+@Serializable
+data class MapState(
+    val width: Int,
+    val height: Int,
+    val seed: Long = 0,
+    val cells: List<MapCell>,
+    val spawnPoints: List<SpawnPoint> = emptyList()
+)
+
+@Serializable
+data class SpawnPoint(
+    val x: Float,
+    val y: Float
+)
+
+/**
+ * Server-controlled enemy state
+ */
+@Serializable
+data class EnemyState(
+    val id: String,
+    val positionX: Float,
+    val positionY: Float,
+    val rotation: Float = 0f,
+    val health: Float = 1f,
+    val maxHealth: Float = 1f,
+    val isActive: Boolean = true,
+    val isBoss: Boolean = false,
+    val targetPlayerId: String? = null
+)
+
+/**
+ * Server-controlled projectile state
+ */
+@Serializable
+data class ProjectileState(
+    val id: String,
+    val ownerId: String,
+    val positionX: Float,
+    val positionY: Float,
+    val velocityX: Float = 0f,
+    val velocityY: Float = 0f,
+    val isActive: Boolean = true
 )
 
 @Serializable
@@ -81,9 +152,18 @@ data class PlayerState(
     val velocityY: Float = 0f,
     val rotation: Float = 0f,
     val health: Int = 100,
+    val maxHealth: Int = 100,
     val score: Int = 0,
+    val coins: Int = 0,
     val isAlive: Boolean = true,
-    val activeAbility: Int = 0
+    val activeUpgradeId: Int = 0, // 0=none, 1=drill, 2=gun
+    val isAbilityActive: Boolean = false,
+    val abilityCooldown: Float = 0f,
+    val skinId: Int = 0,
+    val colorR: Float = 1f,
+    val colorG: Float = 0f,
+    val colorB: Float = 0f,
+    val colorA: Float = 1f
 )
 
 @Serializable
@@ -93,6 +173,17 @@ data class GameObjectState(
     val positionX: Float,
     val positionY: Float,
     val isActive: Boolean = true,
+    val data: Map<String, String> = emptyMap()
+)
+
+/**
+ * Server-generated game event
+ */
+@Serializable
+data class ServerGameEvent(
+    val id: String,
+    val type: String, // PLAYER_DAMAGED, PLAYER_DIED, ENEMY_KILLED, COIN_COLLECTED, etc.
+    val tick: Int = 0,
     val data: Map<String, String> = emptyMap()
 )
 
@@ -113,10 +204,19 @@ enum class GameEventType {
     PLAYER_DIED,
     PLAYER_RESPAWNED,
     PLAYER_SCORED,
+    PLAYER_DAMAGED,
     ABILITY_USED,
     ITEM_COLLECTED,
+    COIN_COLLECTED,
+    ENEMY_DAMAGED,
+    ENEMY_KILLED,
+    ENEMY_SPAWNED,
+    WALL_DESTROYED,
+    PROJECTILE_FIRED,
+    PORTAL_USED,
     GAME_STARTED,
     GAME_ENDED,
+    GAME_OVER,
     CHAT_MESSAGE
 }
 
@@ -155,14 +255,19 @@ data class GameStateUpdateMessage(
     val state: MultiplayerGameState
 ) : WebSocketMessage()
 
+/**
+ * Player input message (Client → Server)
+ * In server-authoritative mode, clients only send raw joystick input
+ */
 @Serializable
 data class PlayerInputMessage(
     override val type: String = "player_input",
     val roomId: String,
     val playerId: String,
-    val inputX: Float,
-    val inputY: Float,
-    val action: Int = 0, // 0=none, 1=ability, 2=jump, etc.
+    val inputX: Float, // Joystick X axis (-1.0 to 1.0)
+    val inputY: Float, // Joystick Y axis (-1.0 to 1.0)
+    val abilityPressed: Boolean = false,
+    val sequenceNumber: Int = 0, // For client-side prediction reconciliation
     val timestamp: Long
 ) : WebSocketMessage()
 
@@ -216,8 +321,28 @@ data class GameStartedMessage(
     override val type: String = "game_started",
     val roomId: String,
     val room: GameRoom? = null,
-    val initialState: MultiplayerGameState? = null
+    val initialState: MultiplayerGameState? = null // Contains full map, players, enemies at start
 ) : WebSocketMessage()
+
+/**
+ * Game over message from server
+ */
+@Serializable
+data class GameOverMessage(
+    override val type: String = "game_over",
+    val roomId: String,
+    val winnerId: String? = null,
+    val finalScores: List<FinalScore> = emptyList(),
+    val duration: Float = 0f
+) : WebSocketMessage()
+
+@Serializable
+data class FinalScore(
+    val playerId: String,
+    val score: Int,
+    val kills: Int = 0,
+    val deaths: Int = 0
+)
 
 // --- API Request/Response models ---
 

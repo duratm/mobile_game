@@ -22,7 +22,7 @@ class MultiplayerViewModel(
 
     companion object {
         private const val TAG = "MultiplayerVM"
-        private const val INPUT_SEND_RATE_MS = 50L // 20 Hz input rate
+        private const val INPUT_SEND_RATE_MS = 16L // 20 Hz input rate
         private const val STATE_SYNC_RATE_MS = 16L // ~60 Hz state sync
     }
 
@@ -356,15 +356,13 @@ class MultiplayerViewModel(
                 }
             }
 
-            // Observe game state updates
+            // Observe game state updates (Server-Authoritative)
             viewModelScope.launch {
                 ws.gameStateUpdates.collect { state ->
                     gameState = state
-                    // Filter out local player from other players list
-                    otherPlayers = state.players.filter { it.playerId != localPlayerId }
 
-                    // Sync other players to native engine
-                    syncOtherPlayersToEngine()
+                    // Sync ALL state from server to native engine
+                    syncGameStateFromServer(state)
                 }
             }
 
@@ -725,28 +723,37 @@ class MultiplayerViewModel(
         currentRoom?.let { room ->
             val timeLimit = room.settings.timeLimit
             MultiplayerBridge.setupSession(room.id, localPlayerId, timeLimit)
-            MultiplayerBridge.startGame()
-            Log.d(TAG, "Native multiplayer session started for room: ${room.id}")
         }
+
+        // Start game with initial state from server (map, enemies, etc. will be set from game_started message)
+        MultiplayerBridge.startGame(gameState)
 
         startInputSending()
         Log.d(TAG, "Game started!")
     }
 
+    /**
+     * Server-Authoritative: Only send raw joystick input to server
+     */
     private fun startInputSending() {
         inputJob?.cancel()
         inputJob = viewModelScope.launch {
+            var sequenceNumber = 0
             while (isActive && isInGame) {
                 val roomId = currentRoom?.id
                 if (roomId != null && connectionState == ConnectionState.CONNECTED) {
-                    // Get input from native engine
-                    val nativeInput = MultiplayerBridge.getLocalInput()
+                    // Get raw joystick input from native (only -1 to 1 values)
+                    val joystickInput = MultiplayerBridge.getJoystickInput()
+                    val abilityPressed = MultiplayerBridge.isAbilityPressed()
+
+                    // Send only input to server - server calculates position
                     webSocket?.sendPlayerInput(
-                        roomId,
-                        localPlayerId,
-                        nativeInput.inputX,
-                        nativeInput.inputY,
-                        nativeInput.action
+                        roomId = roomId,
+                        playerId = localPlayerId,
+                        inputX = joystickInput.inputX,
+                        inputY = joystickInput.inputY,
+                        abilityPressed = abilityPressed,
+                        sequenceNumber = sequenceNumber++
                     )
                 }
                 delay(INPUT_SEND_RATE_MS)
@@ -759,11 +766,78 @@ class MultiplayerViewModel(
         inputJob = null
     }
 
-    private fun syncOtherPlayersToEngine() {
-        // Sync other players to native engine using the bridge
-        if (otherPlayers.isNotEmpty()) {
-            MultiplayerBridge.syncRemotePlayers(otherPlayers)
-            Log.d(TAG, "Synced ${otherPlayers.size} remote players to native engine")
+    /**
+     * Server-Authoritative: Sync ALL state from server to native engine
+     */
+    private fun syncGameStateFromServer(state: MultiplayerGameState) {
+        // Update map if provided (initial) or changed (delta)
+        state.map?.let { map ->
+            MultiplayerBridge.setMap(map)
+            Log.d(TAG, "Set initial map from server: ${map.width}x${map.height}")
+        }
+
+        // Apply map changes (delta updates for destroyed walls, collected coins, etc.)
+        if (state.mapChanges.isNotEmpty()) {
+            MultiplayerBridge.applyMapChanges(state.mapChanges)
+            Log.d(TAG, "Applied ${state.mapChanges.size} map changes from server")
+        }
+
+        // Update local player state from server (authoritative position)
+        state.players.find { it.playerId == localPlayerId }?.let { localPlayer ->
+            MultiplayerBridge.setLocalPlayerState(localPlayer)
+        }
+
+        // Update other players
+        val others = state.players.filter { it.playerId != localPlayerId }
+        otherPlayers = others
+        if (others.isNotEmpty()) {
+            MultiplayerBridge.syncRemotePlayers(others)
+        }
+
+        // Update enemies from server
+        if (state.enemies.isNotEmpty()) {
+            MultiplayerBridge.syncEnemies(state.enemies)
+        }
+
+        // Update projectiles from server
+        MultiplayerBridge.syncProjectiles(state.projectiles)
+
+        // Process game events for sound/visual effects
+        if (state.events.isNotEmpty()) {
+            MultiplayerBridge.processServerEvents(state.events)
+            handleServerEvents(state.events)
+        }
+
+        // Update game time
+        MultiplayerBridge.setGameTimeNative(state.gameTime, state.timeRemaining)
+    }
+
+    /**
+     * Handle server events for UI updates
+     */
+    private fun handleServerEvents(events: List<ServerGameEvent>) {
+        for (event in events) {
+            when (event.type) {
+                "PLAYER_DIED" -> {
+                    val playerId = event.data["playerId"]
+                    if (playerId == localPlayerId) {
+                        Log.d(TAG, "Local player died!")
+                    }
+                }
+                "GAME_OVER" -> {
+                    val winnerId = event.data["winnerId"]
+                    Log.d(TAG, "Game over! Winner: $winnerId")
+                }
+                "COIN_COLLECTED" -> {
+                    Log.d(TAG, "Coin collected by ${event.data["playerId"]}")
+                }
+                "ENEMY_KILLED" -> {
+                    Log.d(TAG, "Enemy killed by ${event.data["killerId"]}")
+                }
+                else -> {
+                    Log.d(TAG, "Server event: ${event.type}")
+                }
+            }
         }
     }
 

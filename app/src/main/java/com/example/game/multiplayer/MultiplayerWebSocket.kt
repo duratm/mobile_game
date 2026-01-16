@@ -133,14 +133,23 @@ class MultiplayerWebSocket(
 
     /**
      * Send player input (optimized for frequent updates)
+     * Server-authoritative: only send raw joystick input, server calculates position
      */
-    fun sendPlayerInput(roomId: String, playerId: String, inputX: Float, inputY: Float, action: Int = 0) {
+    fun sendPlayerInput(
+        roomId: String,
+        playerId: String,
+        inputX: Float,      // Joystick X axis (-1.0 to 1.0)
+        inputY: Float,      // Joystick Y axis (-1.0 to 1.0)
+        abilityPressed: Boolean = false,
+        sequenceNumber: Int = 0
+    ) {
         val message = PlayerInputMessage(
             roomId = roomId,
             playerId = playerId,
             inputX = inputX,
             inputY = inputY,
-            action = action,
+            abilityPressed = abilityPressed,
+            sequenceNumber = sequenceNumber,
             timestamp = System.currentTimeMillis()
         )
         send(message)
@@ -230,7 +239,7 @@ class MultiplayerWebSocket(
             Log.d(TAG, "Received message type: $type")
 
             when (type) {
-                "game_state_update" -> {
+                "game_state_update_v2" -> {
                     val message = json.decodeFromString(GameStateUpdateMessage.serializer(), text)
                     _gameStateUpdates.emit(message.state)
                     _incomingMessages.emit(message)
@@ -264,7 +273,7 @@ class MultiplayerWebSocket(
                     _incomingMessages.emit(message)
                     Log.d(TAG, "Player ready changed: ${message.playerId} -> ${message.isReady}")
                 }
-                "game_started" -> {
+                "game_started_v2" -> {
                     val message = json.decodeFromString(GameStartedMessage.serializer(), text)
                     _gameStarted.emit(message)
                     _incomingMessages.emit(message)

@@ -113,10 +113,20 @@ void Renderer::setMapCell(int i, int j, int value) {
 
 void Renderer::render() {
     updateRenderArea();
-    processAbility();
-    updatePhysics();
-    updateEnemies();
-    updateProjectiles();
+
+    // In multiplayer, server controls game state
+    bool isMultiplayer = MultiplayerState::getInstance().isInGame();
+
+    if (isMultiplayer) {
+        // Server-Authoritative: Update from server state, capture input
+        updateMultiplayerState();
+    } else {
+        // Single-player: Local physics and AI
+        processAbility();
+        updatePhysics();
+        updateEnemies();
+        updateProjectiles();
+    }
 
     if (shaderNeedsNewProjectionMatrix_) {
         float projectionMatrix[16] = {0};
@@ -170,28 +180,68 @@ void Renderer::render() {
         }
     }
 
-    // Draw Projectiles
+    // Draw Projectiles (use server state in multiplayer)
     shader_->setIsCircle(true);
     shader_->setColor(1.0f, 1.0f, 0.0f, 1.0f); 
     shader_->setScale(0.2f, 0.2f);
     shader_->setRotation(0.0f);
-    for (const auto& p : projectiles_) {
-        if (p.active) {
-            shader_->setOffset(p.position.x - camPos.x, p.position.y - camPos.y);
-            shader_->drawModel(*projectileModel_);
+    if (isMultiplayer) {
+        // Server-controlled projectiles
+        auto serverProjectiles = MultiplayerState::getInstance().getProjectiles();
+        for (const auto& p : serverProjectiles) {
+            if (p.isActive) {
+                shader_->setOffset(p.positionX - camPos.x, p.positionY - camPos.y);
+                shader_->drawModel(*projectileModel_);
+            }
+        }
+    } else {
+        // Local projectiles (single-player)
+        for (const auto& p : projectiles_) {
+            if (p.active) {
+                shader_->setOffset(p.position.x - camPos.x, p.position.y - camPos.y);
+                shader_->drawModel(*projectileModel_);
+            }
         }
     }
 
-    // Draw Enemies
-    for (const auto& enemy : enemies_) {
-        if (enemy.active) {
-            shader_->setIsCircle(false);
-            shader_->setColor(1.0f, 0.0f, 0.0f, 1.0f); 
-            float s = enemy.isBoss ? cellSize_ * 2.0f : cellSize_ * 0.8f;
-            shader_->setScale(s, s);
-            shader_->setRotation(0.0f);
-            shader_->setOffset(enemy.position.x - camPos.x, enemy.position.y - camPos.y);
-            shader_->drawModel(*enemyModel_);
+    // Draw Enemies (use server state in multiplayer)
+    if (isMultiplayer) {
+        // Server-controlled enemies
+        auto serverEnemies = MultiplayerState::getInstance().getEnemies();
+        for (const auto& enemy : serverEnemies) {
+            if (enemy.isActive) {
+                shader_->setIsCircle(false);
+                shader_->setColor(1.0f, 0.0f, 0.0f, 1.0f);
+                float s = enemy.isBoss ? cellSize_ * 2.0f : cellSize_ * 0.8f;
+                shader_->setScale(s, s);
+                shader_->setRotation(enemy.rotation);
+                shader_->setOffset(enemy.positionX - camPos.x, enemy.positionY - camPos.y);
+                shader_->drawModel(*enemyModel_);
+
+                // Draw health bar for enemies with less than full health
+                if (enemy.health < enemy.maxHealth && enemy.health > 0) {
+                    float healthPercent = enemy.health / enemy.maxHealth;
+                    shader_->setIsCircle(false);
+                    shader_->setScale(s * healthPercent, 0.1f);
+                    shader_->setRotation(0.0f);
+                    shader_->setColor(1.0f - healthPercent, healthPercent, 0.0f, 1.0f);
+                    shader_->setOffset(enemy.positionX - camPos.x, enemy.positionY - camPos.y + s * 0.7f);
+                    shader_->drawModel(*wallModel_);
+                }
+            }
+        }
+    } else {
+        // Local enemies (single-player)
+        for (const auto& enemy : enemies_) {
+            if (enemy.active) {
+                shader_->setIsCircle(false);
+                shader_->setColor(1.0f, 0.0f, 0.0f, 1.0f);
+                float s = enemy.isBoss ? cellSize_ * 2.0f : cellSize_ * 0.8f;
+                shader_->setScale(s, s);
+                shader_->setRotation(0.0f);
+                shader_->setOffset(enemy.position.x - camPos.x, enemy.position.y - camPos.y);
+                shader_->drawModel(*enemyModel_);
+            }
         }
     }
 
@@ -208,16 +258,51 @@ void Renderer::render() {
         auto remotePlayers = MultiplayerState::getInstance().getRemotePlayers();
         for (const auto& remotePlayer : remotePlayers) {
             if (remotePlayer.isAlive) {
+                // Calculate position relative to camera (local player)
+                float relX = remotePlayer.positionX - camPos.x;
+                float relY = remotePlayer.positionY - camPos.y;
+
+                // Draw the remote player
                 shader_->setIsCircle(false);
                 shader_->setColor(remotePlayer.colorR, remotePlayer.colorG, remotePlayer.colorB, remotePlayer.colorA);
                 shader_->setScale(1.0f, 1.0f);
                 shader_->setRotation(remotePlayer.rotation);
-
-                // Calculate position relative to camera (local player)
-                float relX = remotePlayer.positionX - camPos.x;
-                float relY = remotePlayer.positionY - camPos.y;
                 shader_->setOffset(relX, relY);
                 shader_->drawModel(*playerModel_);
+
+                // Draw ability indicator if player is using ability
+                if (remotePlayer.isAbilityActive && remotePlayer.activeUpgradeId > 0) {
+                    shader_->setIsCircle(true);
+
+                    if (remotePlayer.activeUpgradeId == 1) {
+                        // Drill ability - show drilling indicator
+                        shader_->setColor(1.0f, 0.5f, 0.0f, 0.7f); // Orange for drill
+                        shader_->setScale(0.3f, 0.3f);
+                        // Position in front of player based on rotation
+                        float indicatorX = relX + std::cos(remotePlayer.rotation) * 0.8f;
+                        float indicatorY = relY + std::sin(remotePlayer.rotation) * 0.8f;
+                        shader_->setOffset(indicatorX, indicatorY);
+                        shader_->drawModel(*projectileModel_);
+                    } else if (remotePlayer.activeUpgradeId == 2) {
+                        // Gun ability - show shooting indicator
+                        shader_->setColor(1.0f, 1.0f, 0.0f, 0.9f); // Yellow for gun
+                        shader_->setScale(0.2f, 0.2f);
+                        // Position in front of player based on rotation
+                        float indicatorX = relX + std::cos(remotePlayer.rotation) * 1.0f;
+                        float indicatorY = relY + std::sin(remotePlayer.rotation) * 1.0f;
+                        shader_->setOffset(indicatorX, indicatorY);
+                        shader_->drawModel(*projectileModel_);
+                    }
+                }
+
+                // Draw direction indicator (small triangle in front)
+                shader_->setIsCircle(true);
+                shader_->setColor(1.0f, 1.0f, 1.0f, 0.5f);
+                shader_->setScale(0.15f, 0.15f);
+                float dirX = relX + std::cos(remotePlayer.rotation) * 0.6f;
+                float dirY = relY + std::sin(remotePlayer.rotation) * 0.6f;
+                shader_->setOffset(dirX, dirY);
+                shader_->drawModel(*projectileModel_);
             }
         }
     }
@@ -237,6 +322,53 @@ void Renderer::render() {
 
     auto swapResult = eglSwapBuffers(display_, surface_);
     assert(swapResult == EGL_TRUE);
+}
+
+/**
+ * Server-Authoritative Multiplayer State Update
+ * - Gets player position from server (not local physics)
+ * - Captures joystick input to send to server
+ * - Uses server-controlled map, enemies, projectiles
+ */
+void Renderer::updateMultiplayerState() {
+    auto& mp = MultiplayerState::getInstance();
+
+    // Get local player state from server (authoritative position)
+    auto playerState = mp.getLocalPlayerState();
+    circlePosition_.x = playerState.positionX;
+    circlePosition_.y = playerState.positionY;
+    playerRotation_ = playerState.rotation;
+    coins_ = playerState.coins;
+
+    // Use server map if available
+    if (mp.hasServerMap()) {
+        int serverMapWidth = mp.getMapWidth();
+        int serverMapHeight = mp.getMapHeight();
+
+        // Update local map from server data
+        if (serverMapWidth != mapWidth_ || serverMapHeight != mapHeight_) {
+            mapWidth_ = serverMapWidth;
+            mapHeight_ = serverMapHeight;
+            mapData_.resize(mapWidth_ * mapHeight_);
+        }
+
+        const auto& serverMapData = mp.getMapData();
+        for (int i = 0; i < serverMapData.size() && i < mapData_.size(); i++) {
+            mapData_[i] = serverMapData[i];
+        }
+    }
+
+    // Capture joystick input to send to server
+    if (joystickActive_) {
+        float inputX = joystickStick_.x / joystickBaseRadius_;
+        float inputY = joystickStick_.y / joystickBaseRadius_;
+        mp.setJoystickInput(inputX, inputY);
+    } else {
+        mp.setJoystickInput(0.0f, 0.0f);
+    }
+
+    // Capture ability button state
+    mp.setAbilityPressed(abilityActive_);
 }
 
 void Renderer::initRenderer() {
@@ -326,6 +458,16 @@ void Renderer::generateMap(int width, int height, bool isBossLevel) {
     mapWidth_ = width;
     mapHeight_ = height;
     mapData_.assign(width * height, 0);
+
+    // In multiplayer mode, server provides the map - don't generate locally
+    if (MultiplayerState::getInstance().isInGame() && MultiplayerState::getInstance().hasServerMap()) {
+        // Use server-provided map instead of generating
+        mapWidth_ = MultiplayerState::getInstance().getMapWidth();
+        mapHeight_ = MultiplayerState::getInstance().getMapHeight();
+        const auto& serverMap = MultiplayerState::getInstance().getMapData();
+        mapData_.assign(serverMap.begin(), serverMap.end());
+        return;
+    }
 
     auto is_accessible = [&](int start_x, int start_y) {
         std::vector<bool> visited(mapWidth_ * mapHeight_, false);
@@ -532,11 +674,16 @@ void Renderer::checkPortal(float x, float y) {
 }
 
 void Renderer::updatePhysics() {
+    float velX = 0.0f, velY = 0.0f;
+
+    // In multiplayer, physics are handled by server
+    // Just capture input and let updateMultiplayerState handle the rest
+    if (MultiplayerState::getInstance().isInGame()) {
+        // Input is captured in updateMultiplayerState
+        return;
+    }
+
     if (!joystickActive_) {
-        // Update multiplayer state even when not moving (send current position)
-        if (MultiplayerState::getInstance().isInGame()) {
-            MultiplayerState::getInstance().setLocalInput(circlePosition_.x, circlePosition_.y, 0);
-        }
         return;
     }
     float speed = 0.12f;
@@ -545,7 +692,9 @@ void Renderer::updatePhysics() {
     float dist = std::sqrt(dx * dx + dy * dy);
     if (dist > 0.1f) playerRotation_ = std::atan2(dy, dx);
     float moveX = dx * speed, moveY = dy * speed;
-    
+    velX = moveX;
+    velY = moveY;
+
     float nextX = circlePosition_.x + moveX;
     float nextY = circlePosition_.y + moveY;
     
@@ -554,12 +703,6 @@ void Renderer::updatePhysics() {
     }
     if (!isColliding(circlePosition_.x, nextY)) {
         circlePosition_.y = nextY;
-    }
-    
-    // Sync local player position to multiplayer state
-    if (MultiplayerState::getInstance().isInGame()) {
-        int action = abilityActive_ ? 1 : 0;
-        MultiplayerState::getInstance().setLocalInput(circlePosition_.x, circlePosition_.y, action);
     }
 
     checkPortal(circlePosition_.x, circlePosition_.y);
