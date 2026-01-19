@@ -147,7 +147,7 @@ class MultiplayerWebSocket(
             roomId = roomId,
             playerId = playerId,
             inputX = inputX,
-            inputY = inputY,
+            inputY = inputY * -1,
             abilityPressed = abilityPressed,
             sequenceNumber = sequenceNumber,
             timestamp = System.currentTimeMillis()

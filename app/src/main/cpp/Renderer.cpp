@@ -190,7 +190,10 @@ void Renderer::render() {
         auto serverProjectiles = MultiplayerState::getInstance().getProjectiles();
         for (const auto& p : serverProjectiles) {
             if (p.isActive) {
-                shader_->setOffset(p.positionX - camPos.x, p.positionY - camPos.y);
+                // Convert server cell coordinates to client world coordinates
+                float projWorldX = serverToWorldX(p.positionX);
+                float projWorldY = serverToWorldY(p.positionY);
+                shader_->setOffset(projWorldX - camPos.x, projWorldY - camPos.y);
                 shader_->drawModel(*projectileModel_);
             }
         }
@@ -210,12 +213,16 @@ void Renderer::render() {
         auto serverEnemies = MultiplayerState::getInstance().getEnemies();
         for (const auto& enemy : serverEnemies) {
             if (enemy.isActive) {
+                // Convert server cell coordinates to client world coordinates
+                float enemyWorldX = serverToWorldX(enemy.positionX);
+                float enemyWorldY = serverToWorldY(enemy.positionY);
+
                 shader_->setIsCircle(false);
                 shader_->setColor(1.0f, 0.0f, 0.0f, 1.0f);
                 float s = enemy.isBoss ? cellSize_ * 2.0f : cellSize_ * 0.8f;
                 shader_->setScale(s, s);
                 shader_->setRotation(enemy.rotation);
-                shader_->setOffset(enemy.positionX - camPos.x, enemy.positionY - camPos.y);
+                shader_->setOffset(enemyWorldX - camPos.x, enemyWorldY - camPos.y);
                 shader_->drawModel(*enemyModel_);
 
                 // Draw health bar for enemies with less than full health
@@ -225,7 +232,7 @@ void Renderer::render() {
                     shader_->setScale(s * healthPercent, 0.1f);
                     shader_->setRotation(0.0f);
                     shader_->setColor(1.0f - healthPercent, healthPercent, 0.0f, 1.0f);
-                    shader_->setOffset(enemy.positionX - camPos.x, enemy.positionY - camPos.y + s * 0.7f);
+                    shader_->setOffset(enemyWorldX - camPos.x, enemyWorldY - camPos.y + s * 0.7f);
                     shader_->drawModel(*wallModel_);
                 }
             }
@@ -258,9 +265,13 @@ void Renderer::render() {
         auto remotePlayers = MultiplayerState::getInstance().getRemotePlayers();
         for (const auto& remotePlayer : remotePlayers) {
             if (remotePlayer.isAlive) {
+                // Convert server cell coordinates to client world coordinates
+                float remoteWorldX = serverToWorldX(remotePlayer.positionX);
+                float remoteWorldY = serverToWorldY(remotePlayer.positionY);
+
                 // Calculate position relative to camera (local player)
-                float relX = remotePlayer.positionX - camPos.x;
-                float relY = remotePlayer.positionY - camPos.y;
+                float relX = remoteWorldX - camPos.x;
+                float relY = remoteWorldY - camPos.y;
 
                 // Draw the remote player
                 shader_->setIsCircle(false);
@@ -329,34 +340,43 @@ void Renderer::render() {
  * - Gets player position from server (not local physics)
  * - Captures joystick input to send to server
  * - Uses server-controlled map, enemies, projectiles
+ *
+ * COORDINATE SYSTEM NOTE:
+ * Server uses cell-based coordinates: (x, y) where x=column, y=row, origin at top-left
+ * Client uses world coordinates: origin at center, Y increases up
+ * Conversion: worldX = (serverX - mapWidth/2 + 0.5) * cellSize
+ *             worldY = (mapHeight/2 - serverY - 0.5) * cellSize
  */
 void Renderer::updateMultiplayerState() {
     auto& mp = MultiplayerState::getInstance();
 
-    // Get local player state from server (authoritative position)
-    auto playerState = mp.getLocalPlayerState();
-    circlePosition_.x = playerState.positionX;
-    circlePosition_.y = playerState.positionY;
-    playerRotation_ = playerState.rotation;
-    coins_ = playerState.coins;
-
-    // Use server map if available
+    // Use server map if available - must do this FIRST to get correct dimensions
     if (mp.hasServerMap()) {
         int serverMapWidth = mp.getMapWidth();
         int serverMapHeight = mp.getMapHeight();
 
-        // Update local map from server data
+        // Update local map dimensions
         if (serverMapWidth != mapWidth_ || serverMapHeight != mapHeight_) {
             mapWidth_ = serverMapWidth;
             mapHeight_ = serverMapHeight;
             mapData_.resize(mapWidth_ * mapHeight_);
         }
 
+        // Copy map data from server
         const auto& serverMapData = mp.getMapData();
-        for (int i = 0; i < serverMapData.size() && i < mapData_.size(); i++) {
+        for (size_t i = 0; i < serverMapData.size() && i < mapData_.size(); i++) {
             mapData_[i] = serverMapData[i];
         }
     }
+
+    // Get local player state from server (authoritative position)
+    auto playerState = mp.getLocalPlayerState();
+
+    // Convert server cell coordinates to client world coordinates
+    circlePosition_.x = serverToWorldX(playerState.positionX);
+    circlePosition_.y = serverToWorldY(playerState.positionY);
+    playerRotation_ = playerState.rotation;
+    coins_ = playerState.coins;
 
     // Capture joystick input to send to server
     if (joystickActive_) {

@@ -111,6 +111,23 @@ private:
     // Multiplayer (Server-Authoritative)
     void updateMultiplayerState();
 
+    // Coordinate conversion modes:
+    // 0 = No conversion (server uses same world coordinates as client)
+    // 1 = Cell-based with Y-down (origin top-left, Y increases down)
+    // 2 = Cell-based with Y-up (origin top-left, Y increases up)
+    static constexpr int COORD_MODE = 1;  // Try 0, 1, or 2 if positions are wrong
+
+    // Coordinate conversion: Server <-> Client
+    float serverToWorldX(float serverX) const {
+        if (COORD_MODE == 0) return serverX;  // Direct pass-through
+        return (serverX - mapWidth_ / 2.0f) * cellSize_;
+    }
+    float serverToWorldY(float serverY) const {
+        if (COORD_MODE == 0) return serverY;  // Direct pass-through
+        if (COORD_MODE == 1) return (mapHeight_ / 2.0f - serverY) * cellSize_;  // Y-down to Y-up
+        return (serverY - mapHeight_ / 2.0f) * cellSize_;  // Y-up, just offset
+    }
+
     // Helper for map access
     int getMapCell(int i, int j) const;
     void setMapCell(int i, int j, int value);

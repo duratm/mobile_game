@@ -51,6 +51,25 @@ This document specifies a **server-authoritative** multiplayer architecture wher
 }
 ```
 
+### Coordinate System
+
+**IMPORTANT:** All positions use cell-based coordinates:
+- Origin (0, 0) is at the **top-left** corner of the map
+- X increases to the right (column index)
+- Y increases downward (row index)
+- Position values are in **cell units** (e.g., position 20.5, 15.3 means between cells)
+
+For a 40x40 map:
+- Top-left corner: (0, 0)
+- Center: (20, 20)
+- Bottom-right corner: (39, 39)
+
+The client converts these to its internal world coordinate system for rendering:
+```
+worldX = (positionX - mapWidth/2 + 0.5) * cellSize
+worldY = (mapHeight/2 - positionY - 0.5) * cellSize
+```
+
 ### MapState
 
 Server-generated map that all clients render.

@@ -78,11 +78,11 @@ data class MultiplayerGameState(
     val timeRemaining: Float = 0f,
     val status: String = "PLAYING", // PLAYING, PAUSED, FINISHED
     val map: MapState? = null, // Only sent at game start
-    val mapChanges: List<MapCell> = emptyList(), // Delta updates
+    val mapChanges: List<MapCell>, // Delta updates
     val players: List<PlayerState>,
-    val enemies: List<EnemyState> = emptyList(),
-    val projectiles: List<ProjectileState> = emptyList(),
-    val events: List<ServerGameEvent> = emptyList()
+    val enemies: List<EnemyState>,
+    val projectiles: List<ProjectileState>,
+    val events: List<ServerGameEvent>
 )
 
 /**
