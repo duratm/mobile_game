@@ -122,10 +122,13 @@ void Renderer::render() {
         updateMultiplayerState();
     } else {
         // Single-player: Local physics and AI
-        processAbility();
-        updatePhysics();
-        updateEnemies();
-        updateProjectiles();
+        // Only process game logic if game has started and player is alive
+        if (gameStarted_ && playerAlive_) {
+            processAbility();
+            updatePhysics();
+            updateEnemies();
+            updateProjectiles();
+        }
     }
 
     if (shaderNeedsNewProjectionMatrix_) {
@@ -576,15 +579,25 @@ void Renderer::generateMap(int width, int height, bool isBossLevel) {
     enemies_.clear();
     projectiles_.clear();
     auto now = std::chrono::steady_clock::now();
+
+    // Scale difficulty based on difficulty level
+    // Base enemy count increases with difficulty
+    int baseEnemyCount = 3 + difficultyLevel_;
+    // Enemy speed increases with difficulty (up to 2x at difficulty 10)
+    float difficultySpeedMult = 1.0f + (difficultyLevel_ * 0.1f);
+    if (difficultySpeedMult > 2.0f) difficultySpeedMult = 2.0f;
+
     if (!isBossLevel) {
-        int enemyCount = 3 + (std::rand() % 5); // 3 to 7 enemies
+        int enemyCount = baseEnemyCount + (std::rand() % 5); // base + 0-4 random enemies
         for (int e=0; e<enemyCount; ++e) {
             int ei = std::rand() % (mapWidth_-2) + 1;
             int ej = std::rand() % (mapHeight_-2) + 1;
             if (getMapCell(ei, ej) == 0 && (std::abs(ei - startI) > 5 || std::abs(ej - startJ) > 5)) {
                 float ex = (ei - mapWidth_ / 2.0f + 0.5f) * cellSize_;
                 float ey = (mapHeight_ / 2.0f - ej - 0.5f) * cellSize_;
-                enemies_.push_back({{ex, ey}, true, now, false, 1.0f});
+                // Scale enemy health with difficulty
+                float enemyHealth = 1.0f + (difficultyLevel_ * 0.2f);
+                enemies_.push_back({{ex, ey}, true, now, false, enemyHealth});
             }
         }
     } else {
@@ -592,8 +605,27 @@ void Renderer::generateMap(int width, int height, bool isBossLevel) {
         int bj = std::rand() % (mapHeight_-2) + 1;
         float bx = (bi - mapWidth_ / 2.0f + 0.5f) * cellSize_;
         float by = (mapHeight_ / 2.0f - bj - 0.5f) * cellSize_;
-        enemies_.push_back({{bx, by}, true, now, true, 20.0f});
+        // Boss health scales with difficulty
+        float bossHealth = 20.0f + (difficultyLevel_ * 5.0f);
+        enemies_.push_back({{bx, by}, true, now, true, bossHealth});
+
+        // Add minions in boss levels at higher difficulties
+        if (difficultyLevel_ >= 3) {
+            int minionCount = difficultyLevel_ / 2;
+            for (int m = 0; m < minionCount; ++m) {
+                int mi = std::rand() % (mapWidth_-2) + 1;
+                int mj = std::rand() % (mapHeight_-2) + 1;
+                if (getMapCell(mi, mj) == 0 && (std::abs(mi - startI) > 3 || std::abs(mj - startJ) > 3)) {
+                    float mx = (mi - mapWidth_ / 2.0f + 0.5f) * cellSize_;
+                    float my = (mapHeight_ / 2.0f - mj - 0.5f) * cellSize_;
+                    enemies_.push_back({{mx, my}, true, now, false, 1.0f + (difficultyLevel_ * 0.2f)});
+                }
+            }
+        }
     }
+
+    // Store the difficulty speed multiplier for use in updateEnemies
+    enemySpeed_ = 0.06f * difficultySpeedMult;
 }
 
 void Renderer::createModels() {
@@ -682,9 +714,13 @@ void Renderer::checkPortal(float x, float y) {
 
     int cellType = getMapCell(i, j);
     if (cellType == 2) {
+        // Regular portal - increase difficulty
+        difficultyLevel_++;
         int newSize = 30 + (std::rand() % 31); // Random size between 30 and 60
         generateMap(newSize, newSize, false);
     } else if (cellType == 4) {
+        // Boss portal - significant difficulty increase
+        difficultyLevel_ += 2;
         int bossSize = 15 + (std::rand() % 11); // Random boss size between 15 and 25
         generateMap(bossSize, bossSize, true);
     } else if (cellType == 3) {
@@ -769,12 +805,26 @@ void Renderer::updateEnemies() {
 
         float playerHitDist = enemy.isBoss ? (circleRadius_ + cellSize_ * 1.5f) : (circleRadius_ + cellSize_ * 0.7f);
         if (dist < playerHitDist) {
-            float knockbackForce = enemy.isBoss ? 0.8f : 0.4f;
-            float kx = (dx / dist) * knockbackForce;
-            float ky = (dy / dist) * knockbackForce;
-            
-            if (!isColliding(circlePosition_.x + kx, circlePosition_.y)) circlePosition_.x += kx;
-            if (!isColliding(circlePosition_.x, circlePosition_.y + ky)) circlePosition_.y += ky;
+            // Player takes damage from enemy collision
+            static auto lastDamageTime = std::chrono::steady_clock::now() - std::chrono::seconds(2);
+            auto currentTime = std::chrono::steady_clock::now();
+
+            // Invincibility frames: can only take damage every 1 second
+            if (std::chrono::duration_cast<std::chrono::milliseconds>(currentTime - lastDamageTime).count() >= 1000) {
+                int damage = enemy.isBoss ? 2 : 1;
+                takeDamage(damage);
+                lastDamageTime = currentTime;
+
+                // If player is still alive, apply knockback
+                if (playerAlive_) {
+                    float knockbackForce = enemy.isBoss ? 1.2f : 0.6f;
+                    float kx = (dx / dist) * knockbackForce;
+                    float ky = (dy / dist) * knockbackForce;
+
+                    if (!isColliding(circlePosition_.x + kx, circlePosition_.y)) circlePosition_.x += kx;
+                    if (!isColliding(circlePosition_.x, circlePosition_.y + ky)) circlePosition_.y += ky;
+                }
+            }
         }
     }
 }
@@ -953,3 +1003,41 @@ void Renderer::handleInput() {
     android_app_clear_motion_events(inputBuffer);
     android_app_clear_key_events(inputBuffer);
 }
+
+void Renderer::startGame() {
+    if (gameStarted_ && playerAlive_) return; // Already playing
+
+    gameStarted_ = true;
+    playerAlive_ = true;
+    playerHealth_ = maxPlayerHealth_;
+    difficultyLevel_ = 0;
+
+    // Generate a fresh map
+    int initialSize = 30 + (std::rand() % 31);
+    generateMap(initialSize, initialSize, false);
+}
+
+void Renderer::resetGame() {
+    gameStarted_ = false;
+    playerAlive_ = true;
+    playerHealth_ = maxPlayerHealth_;
+    difficultyLevel_ = 0;
+    enemies_.clear();
+    projectiles_.clear();
+
+    // Generate a fresh map for next game
+    int initialSize = 30 + (std::rand() % 31);
+    generateMap(initialSize, initialSize, false);
+}
+
+void Renderer::takeDamage(int amount) {
+    if (!playerAlive_) return;
+
+    playerHealth_ -= amount;
+    if (playerHealth_ <= 0) {
+        playerHealth_ = 0;
+        playerAlive_ = false;
+        gameStarted_ = false; // Game ends
+    }
+}
+

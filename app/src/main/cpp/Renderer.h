@@ -91,6 +91,16 @@ public:
     void setMultiplier(int amount) { coinMultiplier_ = amount; }
     void incrementMultiplier() { coinMultiplier_++; }
 
+    // Solo game mode methods
+    bool isGameStarted() const { return gameStarted_; }
+    bool isPlayerAlive() const { return playerAlive_; }
+    int getDifficultyLevel() const { return difficultyLevel_; }
+    int getPlayerHealth() const { return playerHealth_; }
+    int getMaxPlayerHealth() const { return maxPlayerHealth_; }
+    void startGame();
+    void resetGame();
+    void takeDamage(int amount = 1);
+
     void setUIZone(float left, float top, float right, float bottom);
 
 private:
@@ -175,6 +185,13 @@ private:
     int coins_;
     int coinMultiplier_;
     struct Color { float r, g, b, a; } playerColor_;
+
+    // Solo game state
+    bool gameStarted_ = false;    // Has the player started the current game
+    bool playerAlive_ = true;     // Is the player currently alive
+    int difficultyLevel_ = 0;     // Increases with each portal taken
+    int playerHealth_ = 3;        // Player health points
+    int maxPlayerHealth_ = 3;     // Maximum health
 
     UpgradeType activeUpgrade_;
     std::chrono::steady_clock::time_point lastDrillTime_;

@@ -17,4 +17,13 @@ object NativeBridge {
     external fun setMultiplierNative(amount: Int)
     external fun incrementMultiplierNative()
     external fun setUIZone(left: Float, top: Float, right: Float, bottom: Float)
+
+    // Solo game mode methods
+    external fun isGameStartedNative(): Boolean
+    external fun isPlayerAliveNative(): Boolean
+    external fun getDifficultyLevelNative(): Int
+    external fun getPlayerHealthNative(): Int
+    external fun getMaxPlayerHealthNative(): Int
+    external fun startGameNative()
+    external fun resetGameNative()
 }

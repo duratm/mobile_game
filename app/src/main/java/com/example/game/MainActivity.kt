@@ -251,11 +251,130 @@ class MainActivity : GameActivity() {
     @OptIn(ExperimentalComposeUiApi::class)
     @Composable
     fun HUD(coins: Int, multiplier: Int, cooldown: Int, activeUpgrade: Int) {
-        Row(modifier = Modifier.fillMaxWidth().padding(20.dp).padding(top = 30.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Coins: $coins (x$multiplier)", color = Color.Yellow, fontSize = 24.sp, style = MaterialTheme.typography.headlineMedium)
-            if (!viewModel.isAuthenticated) {
-                Button(onClick = { viewModel.signIn(this@MainActivity, isSilent = false) }, colors = ButtonDefaults.buttonColors(containerColor = Color.Red.copy(alpha = 0.5f)), modifier = Modifier.height(32.dp)) {
-                    Text("Offline - Link Account", fontSize = 10.sp)
+        // Check solo game state
+        val isSoloGameActive = viewModel.isSoloGameActive
+        val isPlayerAlive = viewModel.isPlayerAlive
+        val difficultyLevel = viewModel.difficultyLevel
+        val playerHealth = viewModel.playerHealth
+        val maxPlayerHealth = viewModel.maxPlayerHealth
+
+        // Game Start Screen Overlay
+        if (!isSoloGameActive && isPlayerAlive) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.7f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        "MAZE EXPLORER",
+                        color = Color.Cyan,
+                        fontSize = 36.sp,
+                        style = MaterialTheme.typography.headlineLarge
+                    )
+                    Spacer(modifier = Modifier.height(20.dp))
+                    Text(
+                        "Survive the maze, collect coins, avoid enemies!",
+                        color = Color.White,
+                        fontSize = 16.sp
+                    )
+                    Spacer(modifier = Modifier.height(40.dp))
+                    Button(
+                        onClick = { viewModel.startSoloGame() },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.Green),
+                        modifier = Modifier.height(60.dp).fillMaxWidth(0.6f)
+                    ) {
+                        Text("START GAME", fontSize = 20.sp, color = Color.White)
+                    }
+                }
+            }
+            return
+        }
+
+        // Game Over Screen Overlay
+        if (!isPlayerAlive) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.8f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        "GAME OVER",
+                        color = Color.Red,
+                        fontSize = 48.sp,
+                        style = MaterialTheme.typography.headlineLarge
+                    )
+                    Spacer(modifier = Modifier.height(20.dp))
+                    Text(
+                        "You reached level $difficultyLevel",
+                        color = Color.White,
+                        fontSize = 20.sp
+                    )
+                    Text(
+                        "Coins collected: $coins",
+                        color = Color.Yellow,
+                        fontSize = 18.sp
+                    )
+                    Spacer(modifier = Modifier.height(40.dp))
+                    Button(
+                        onClick = { viewModel.resetSoloGame() },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.Cyan),
+                        modifier = Modifier.height(60.dp).fillMaxWidth(0.6f)
+                    ) {
+                        Text("PLAY AGAIN", fontSize = 20.sp, color = Color.Black)
+                    }
+                }
+            }
+            return
+        }
+
+        // Normal HUD when game is active
+        Column(modifier = Modifier.fillMaxWidth().padding(20.dp).padding(top = 30.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("Coins: $coins (x$multiplier)", color = Color.Yellow, fontSize = 24.sp, style = MaterialTheme.typography.headlineMedium)
+                    Text("Level: $difficultyLevel", color = Color.Cyan, fontSize = 16.sp)
+                }
+                if (!viewModel.isAuthenticated) {
+                    Button(
+                        onClick = { viewModel.signIn(this@MainActivity, isSilent = false) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.Red.copy(alpha = 0.5f)),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Text("Offline - Link Account", fontSize = 10.sp)
+                    }
+                }
+            }
+
+            // Health Bar
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("HP: ", color = Color.White, fontSize = 14.sp)
+                repeat(maxPlayerHealth) { index ->
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .padding(2.dp)
+                            .background(
+                                if (index < playerHealth) Color.Red else Color.Gray,
+                                shape = CircleShape
+                            )
+                    )
                 }
             }
         }

@@ -96,6 +96,61 @@ Java_com_example_game_NativeBridge_setUIZone(JNIEnv *env, jobject thiz, jfloat l
     }
 }
 
+// Solo game mode JNI methods
+JNIEXPORT jboolean JNICALL
+Java_com_example_game_NativeBridge_isGameStartedNative(JNIEnv *env, jobject thiz) {
+    if (g_app && g_app->userData) {
+        return reinterpret_cast<Renderer *>(g_app->userData)->isGameStarted();
+    }
+    return false;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_game_NativeBridge_isPlayerAliveNative(JNIEnv *env, jobject thiz) {
+    if (g_app && g_app->userData) {
+        return reinterpret_cast<Renderer *>(g_app->userData)->isPlayerAlive();
+    }
+    return false;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_game_NativeBridge_getDifficultyLevelNative(JNIEnv *env, jobject thiz) {
+    if (g_app && g_app->userData) {
+        return reinterpret_cast<Renderer *>(g_app->userData)->getDifficultyLevel();
+    }
+    return 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_game_NativeBridge_getPlayerHealthNative(JNIEnv *env, jobject thiz) {
+    if (g_app && g_app->userData) {
+        return reinterpret_cast<Renderer *>(g_app->userData)->getPlayerHealth();
+    }
+    return 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_game_NativeBridge_getMaxPlayerHealthNative(JNIEnv *env, jobject thiz) {
+    if (g_app && g_app->userData) {
+        return reinterpret_cast<Renderer *>(g_app->userData)->getMaxPlayerHealth();
+    }
+    return 3;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_game_NativeBridge_startGameNative(JNIEnv *env, jobject thiz) {
+    if (g_app && g_app->userData) {
+        reinterpret_cast<Renderer *>(g_app->userData)->startGame();
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_game_NativeBridge_resetGameNative(JNIEnv *env, jobject thiz) {
+    if (g_app && g_app->userData) {
+        reinterpret_cast<Renderer *>(g_app->userData)->resetGame();
+    }
+}
+
 void handle_cmd(android_app *pApp, int32_t cmd) {
     switch (cmd) {
         case APP_CMD_INIT_WINDOW:

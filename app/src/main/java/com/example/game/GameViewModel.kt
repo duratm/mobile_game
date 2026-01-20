@@ -39,6 +39,13 @@ class GameViewModel(
     var activeUpgradeId by mutableIntStateOf(0)
     var activeSkinId by mutableIntStateOf(0)
     
+    // Solo game state
+    var isSoloGameActive by mutableStateOf(false)
+    var isPlayerAlive by mutableStateOf(true)
+    var difficultyLevel by mutableIntStateOf(0)
+    var playerHealth by mutableIntStateOf(3)
+    var maxPlayerHealth by mutableIntStateOf(3)
+
     private var authToken: String? = null
     private var syncJob: Job? = null
 
@@ -258,12 +265,37 @@ class GameViewModel(
                         coins = NativeBridge.getCoinsNative()
                         multiplier = NativeBridge.getMultiplierNative()
                         drillCooldown = NativeBridge.getDrillCooldownNative()
+
+                        // Poll solo game state
+                        isSoloGameActive = NativeBridge.isGameStartedNative()
+                        isPlayerAlive = NativeBridge.isPlayerAliveNative()
+                        difficultyLevel = NativeBridge.getDifficultyLevelNative()
+                        playerHealth = NativeBridge.getPlayerHealthNative()
+                        maxPlayerHealth = NativeBridge.getMaxPlayerHealthNative()
                     } catch (e: Exception) {}
                 }
                 
                 wasReady = isReady
                 delay(100)
             }
+        }
+    }
+
+    /**
+     * Start a new solo game
+     */
+    fun startSoloGame() {
+        if (NativeBridge.isEngineReady()) {
+            NativeBridge.startGameNative()
+        }
+    }
+
+    /**
+     * Reset the solo game (after death)
+     */
+    fun resetSoloGame() {
+        if (NativeBridge.isEngineReady()) {
+            NativeBridge.resetGameNative()
         }
     }
 
