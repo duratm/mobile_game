@@ -1,5 +1,6 @@
 package com.example.game
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.View
@@ -88,6 +89,9 @@ class MainActivity : GameActivity() {
 
         viewModel.initialize(this)
 
+        // Handle deep link if the app was launched from an invitation
+        handleDeepLink(intent)
+
         val composeView = ComposeView(this).apply {
             setContent {
                 if (viewModel.isInitializing) {
@@ -104,6 +108,58 @@ class MainActivity : GameActivity() {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         ))
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // Update the intent to the new one
+        setIntent(intent)
+        // Handle deep link when app is already running
+        handleDeepLink(intent)
+    }
+
+    /**
+     * Handle deep link invitations
+     */
+    private fun handleDeepLink(intent: Intent?) {
+        val uri = intent?.data
+        val action = intent?.action
+
+        android.util.Log.d("MainActivity", "handleDeepLink: action=$action, uri=$uri")
+
+        if (uri == null) {
+            android.util.Log.d("MainActivity", "No URI in intent")
+            return
+        }
+
+        android.util.Log.d("MainActivity", "Deep link URI: scheme=${uri.scheme}, host=${uri.host}, path=${uri.path}, query=${uri.query}")
+
+        // Let the multiplayer view model handle the deep link
+        if (multiplayerViewModel.handleInviteDeepLink(uri)) {
+            android.util.Log.d("MainActivity", "Deep link handled successfully")
+            // Deep link was handled - navigate to multiplayer screen
+            // The GameUI will show multiplayer when there's a pending room
+            viewModel.isGameStarted = true
+        } else {
+            android.util.Log.d("MainActivity", "Deep link NOT handled")
+        }
+    }
+
+    /**
+     * Share an invitation to the current multiplayer game
+     */
+    fun shareInvitation() {
+        val invitation = multiplayerViewModel.getInvitationData() ?: return
+
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/html"
+            putExtra(Intent.EXTRA_SUBJECT, "Join my game in Maze Explorer!")
+            // Include both plain text and HTML for maximum compatibility
+//            putExtra(Intent.EXTRA_TEXT, invitation.message)
+            putExtra(Intent.EXTRA_HTML_TEXT, invitation.messageHtml)
+        }
+
+        startActivity(Intent.createChooser(shareIntent, "Share Invitation"))
     }
 
     @Composable
@@ -189,10 +245,18 @@ class MainActivity : GameActivity() {
     @Composable
     fun GameUI() {
         var currentTab by remember { mutableIntStateOf(0) }
-        var showMultiplayer by remember { mutableStateOf(false) }
+        // Show multiplayer screen if there's a pending room from deep link
+        var showMultiplayer by remember { mutableStateOf(multiplayerViewModel.pendingRoomId != null) }
 
         // Check if we're in a multiplayer game
         val isInMultiplayerGame = multiplayerViewModel.isInGame
+
+        // Auto-show multiplayer if pending room exists
+        LaunchedEffect(multiplayerViewModel.pendingRoomId) {
+            if (multiplayerViewModel.pendingRoomId != null) {
+                showMultiplayer = true
+            }
+        }
 
         Box(modifier = Modifier.fillMaxSize()) {
             // Always show the game content when in a multiplayer game or on the game tab

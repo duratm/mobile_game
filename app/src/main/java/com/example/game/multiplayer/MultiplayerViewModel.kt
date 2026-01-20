@@ -117,6 +117,9 @@ class MultiplayerViewModel(
 
                         // Connect to WebSocket for real-time updates
                         connect()
+
+                        // Check if there's a pending room to join from deep link
+                        checkPendingRoomJoin()
                     }
                     is AuthState.TokenExpired -> {
                         // Try to silently refresh
@@ -892,6 +895,199 @@ class MultiplayerViewModel(
 
     fun clearError() {
         errorMessage = null
+    }
+
+    // --- Invitation System ---
+
+    /**
+     * Generate an invitation link for the current room
+     * Returns both a deep link (for app users) and a web link (fallback)
+     */
+    fun generateInviteLink(): String? {
+        val room = currentRoom ?: return null
+        val roomName = java.net.URLEncoder.encode(room.name, "UTF-8")
+        val hostName = java.net.URLEncoder.encode(localPlayerName, "UTF-8")
+        // Use the custom scheme format: mazegame://join/ROOM_ID?name=xxx&host=xxx
+        return "mazegame://join/${room.id}?name=$roomName&host=$hostName"
+    }
+
+    /**
+     * Generate a web-based invitation link (works universally)
+     */
+    fun generateWebInviteLink(): String? {
+        val room = currentRoom ?: return null
+        val roomName = java.net.URLEncoder.encode(room.name, "UTF-8")
+        val hostName = java.net.URLEncoder.encode(localPlayerName, "UTF-8")
+        // Web link that can redirect to app or show download page
+        return "https://mazegame.app/join/${room.id}?name=$roomName&host=$hostName"
+    }
+
+    /**
+     * Generate a shareable invitation message (plain text fallback)
+     */
+    fun generateInviteMessage(): String? {
+        val room = currentRoom ?: return null
+        val webLink = generateWebInviteLink() ?: return null
+        return """
+🎮 Join my game in Maze Explorer!
+
+Room: ${room.name}
+Host: $localPlayerName
+Players: ${room.players.size}/${room.maxPlayers}
+Mode: ${room.gameMode.name.replace("_", " ")}
+
+$webLink
+        """.trim()
+    }
+
+    /**
+     * Generate an HTML invitation message with clickable link
+     */
+    fun generateInviteMessageHtml(): String? {
+        val room = currentRoom ?: return null
+        val webLink = generateWebInviteLink() ?: return null
+        return """
+🎮 <b>Join my game!</b>
+
+<b>Room:</b> ${room.name}
+<b>Host:</b> $localPlayerName
+<b>Players:</b> ${room.players.size}/${room.maxPlayers}
+<b>Mode:</b> ${room.gameMode.name.replace("_", " ")}
+
+<
+<a href="$webLink">👉 Tap here to join!</a>
+        """.trim()
+    }
+
+    /**
+     * Generate invitation data for sharing
+     */
+    data class InvitationData(
+        val roomId: String,
+        val roomName: String,
+        val hostName: String,
+        val playerCount: Int,
+        val maxPlayers: Int,
+        val gameMode: String,
+        val deepLink: String,
+        val webLink: String,
+        val message: String,
+        val messageHtml: String
+    )
+
+    /**
+     * Get complete invitation data for the current room
+     */
+    fun getInvitationData(): InvitationData? {
+        val room = currentRoom ?: return null
+        val appLink = generateInviteLink() ?: return null
+        val webLink = generateWebInviteLink() ?: return null
+        val message = generateInviteMessage() ?: return null
+        val messageHtml = generateInviteMessageHtml() ?: return null
+
+        return InvitationData(
+            roomId = room.id,
+            roomName = room.name,
+            hostName = localPlayerName,
+            playerCount = room.players.size,
+            maxPlayers = room.maxPlayers,
+            gameMode = room.gameMode.name.replace("_", " "),
+            deepLink = appLink,
+            webLink = webLink,
+            message = message,
+            messageHtml = messageHtml
+        )
+    }
+
+    /**
+     * Handle a deep link invitation
+     * Returns true if the deep link was handled
+     * Supports formats:
+     * - mazegame://join/ROOM_ID?name=xxx
+     * - mazegame://join?roomId=ROOM_ID
+     * - https://mazegame.app/join/ROOM_ID?name=xxx
+     * - https://mazegame.app/join?roomId=ROOM_ID
+     */
+    fun handleInviteDeepLink(uri: android.net.Uri): Boolean {
+        val scheme = uri.scheme ?: return false
+        val host = uri.host ?: return false
+        val path = uri.path ?: ""
+
+        Log.d(TAG, "Handling deep link: scheme=$scheme, host=$host, path=$path, query=${uri.query}")
+
+        // Check if it's a valid invitation link
+        val isValidScheme = when {
+            // Custom scheme: mazegame://join/ROOM_ID or mazegame://join?roomId=xxx
+            scheme == "mazegame" && host == "join" -> true
+            // Web link: https://mazegame.app/join/ROOM_ID or https://mazegame.app/join?roomId=xxx
+            scheme == "https" && host == "mazegame.app" && path.startsWith("/join") -> true
+            else -> false
+        }
+
+        if (!isValidScheme) {
+            Log.d(TAG, "Invalid deep link scheme")
+            return false
+        }
+
+        // Extract room ID - try path segments first, then query parameter
+        val roomId = when {
+            // Path format: /join/ROOM_ID or just /ROOM_ID for custom scheme
+            scheme == "mazegame" && path.isNotEmpty() -> {
+                // For mazegame://join/ROOM_ID, path would be /ROOM_ID
+                path.removePrefix("/").takeIf { it.isNotEmpty() }
+            }
+            scheme == "https" && path.startsWith("/join/") -> {
+                // For https://mazegame.app/join/ROOM_ID
+                path.removePrefix("/join/").split("?").firstOrNull()?.takeIf { it.isNotEmpty() }
+            }
+            else -> null
+        } ?: uri.getQueryParameter("roomId") // Fallback to query parameter
+
+        if (roomId.isNullOrEmpty()) {
+            Log.e(TAG, "No room ID found in deep link")
+            return false
+        }
+
+        Log.d(TAG, "Extracted room ID: $roomId")
+
+        // If not authenticated, save the pending room and authenticate first
+        if (!isAuthenticated) {
+            Log.d(TAG, "Not authenticated, saving pending room: $roomId")
+            pendingRoomId = roomId
+            return true
+        }
+
+        // Join the room
+        Log.d(TAG, "Joining room: $roomId")
+        joinRoom(roomId)
+        return true
+    }
+
+    /**
+     * Pending room ID for joining after authentication
+     */
+    var pendingRoomId: String? = null
+        private set
+
+    /**
+     * Clear and get the pending room ID (for joining after auth)
+     */
+    fun consumePendingRoom(): String? {
+        val roomId = pendingRoomId
+        pendingRoomId = null
+        return roomId
+    }
+
+    /**
+     * Check if there's a pending room to join after authentication
+     * Call this after successful authentication
+     */
+    fun checkPendingRoomJoin() {
+        val roomId = consumePendingRoom()
+        if (roomId != null && isAuthenticated) {
+            Log.d(TAG, "Joining pending room after auth: $roomId")
+            joinRoom(roomId)
+        }
     }
 
     override fun onCleared() {

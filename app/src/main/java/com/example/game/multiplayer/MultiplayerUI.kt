@@ -81,7 +81,8 @@ fun MultiplayerMenuScreen(
                     onToggleReady = { viewModel.toggleReady() },
                     onStartGame = { viewModel.startGameAsHost() },
                     onLeaveRoom = { viewModel.leaveRoom() },
-                    onSendChat = { viewModel.sendChatMessage(it) }
+                    onSendChat = { viewModel.sendChatMessage(it) },
+                    onInvite = { viewModel.getInvitationData() }
                 )
             }
             return@Box
@@ -679,11 +680,14 @@ fun LobbyScreen(
     onToggleReady: () -> Unit,
     onStartGame: () -> Unit,
     onLeaveRoom: () -> Unit,
-    onSendChat: (String) -> Unit
+    onSendChat: (String) -> Unit,
+    onInvite: (() -> MultiplayerViewModel.InvitationData?)? = null
 ) {
     var chatInput by remember { mutableStateOf("") }
+    var showShareDialog by remember { mutableStateOf(false) }
     val isHost = room.players.find { it.id == localPlayerId }?.isHost == true
     val allReady = room.players.all { it.isReady || it.isHost }
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     Box(
         modifier = Modifier
@@ -715,6 +719,12 @@ fun LobbyScreen(
                         color = Color.Gray,
                         fontSize = 12.sp
                     )
+                }
+                // Invite button
+                if (onInvite != null && room.players.size < room.maxPlayers) {
+                    IconButton(onClick = { showShareDialog = true }) {
+                        Icon(Icons.Default.Share, "Invite", tint = Color(0xFF00D4AA))
+                    }
                 }
                 Text(
                     "${room.players.size}/${room.maxPlayers}",
@@ -833,6 +843,31 @@ fun LobbyScreen(
                     }
                 }
             }
+        }
+
+        // Share invitation dialog
+        if (showShareDialog && onInvite != null) {
+            ShareInvitationDialog(
+                invitationData = onInvite(),
+                onDismiss = { showShareDialog = false },
+                onShare = { invitation ->
+                    val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                        type = "text/html"
+                        putExtra(android.content.Intent.EXTRA_SUBJECT, "Join my game in Maze Explorer!")
+                        // Include both plain text and HTML for maximum compatibility
+                        putExtra(android.content.Intent.EXTRA_TEXT, invitation.message)
+                        putExtra(android.content.Intent.EXTRA_HTML_TEXT, invitation.messageHtml)
+                    }
+                    context.startActivity(android.content.Intent.createChooser(shareIntent, "Share Invitation"))
+                    showShareDialog = false
+                },
+                onCopyLink = { invitation ->
+                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    val clip = android.content.ClipData.newPlainText("Game Invite Link", invitation.webLink)
+                    clipboard.setPrimaryClip(clip)
+                    showShareDialog = false
+                }
+            )
         }
     }
 }
@@ -1193,3 +1228,143 @@ fun MultiplayerInGameScreen(
     }
 }
 
+/**
+ * Dialog for sharing game invitations via various methods
+ */
+@Composable
+fun ShareInvitationDialog(
+    invitationData: MultiplayerViewModel.InvitationData?,
+    onDismiss: () -> Unit,
+    onShare: (MultiplayerViewModel.InvitationData) -> Unit,
+    onCopyLink: (MultiplayerViewModel.InvitationData) -> Unit
+) {
+    if (invitationData == null) {
+        onDismiss()
+        return
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF2D2D44),
+        titleContentColor = Color.White,
+        textContentColor = Color.White,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.Share,
+                    contentDescription = "Invite",
+                    tint = Color(0xFF00D4AA),
+                    modifier = Modifier.size(28.dp)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Text("Invite Friends", fontWeight = FontWeight.Bold)
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Room info card
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A2E))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            invitationData.roomName,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row {
+                            Text("Host: ", color = Color.Gray, fontSize = 14.sp)
+                            Text(invitationData.hostName, color = Color.Cyan, fontSize = 14.sp)
+                        }
+                        Row {
+                            Text("Mode: ", color = Color.Gray, fontSize = 14.sp)
+                            Text(invitationData.gameMode, color = Color.White, fontSize = 14.sp)
+                        }
+                        Row {
+                            Text("Players: ", color = Color.Gray, fontSize = 14.sp)
+                            Text(
+                                "${invitationData.playerCount}/${invitationData.maxPlayers}",
+                                color = if (invitationData.playerCount < invitationData.maxPlayers) Color.Green else Color.Red,
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
+                }
+
+                // Share options
+                Text(
+                    "Share via:",
+                    color = Color.Gray,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+
+                // Share button (opens Android share sheet)
+                Button(
+                    onClick = { onShare(invitationData) },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4A90D9))
+                ) {
+                    Icon(Icons.Default.Share, "Share", modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Share via Apps")
+                }
+
+                // Copy web link button (primary - works universally)
+                OutlinedButton(
+                    onClick = { onCopyLink(invitationData) },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                ) {
+                    Icon(Icons.Default.Add, "Copy", modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Copy Web Link")
+                }
+
+                // Link preview showing web link
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A2E))
+                ) {
+                    Column(modifier = Modifier.padding(8.dp)) {
+                        Text("Web Link (tap to copy):", color = Color.Gray, fontSize = 10.sp)
+                        Text(
+                            invitationData.webLink,
+                            color = Color.Cyan,
+                            fontSize = 11.sp,
+                            maxLines = 2
+                        )
+                    }
+                }
+
+                // Room ID for manual entry
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A2E))
+                ) {
+                    Column(modifier = Modifier.padding(8.dp)) {
+                        Text("Room ID (for manual join):", color = Color.Gray, fontSize = 10.sp)
+                        Text(
+                            invitationData.roomId,
+                            color = Color.Yellow,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = Color.Gray)
+            }
+        }
+    )
+}
