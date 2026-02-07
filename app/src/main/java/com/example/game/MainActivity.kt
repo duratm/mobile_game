@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import com.example.game.ads.AdManager
 import com.example.game.auth.AuthRepository
 import com.example.game.multiplayer.MultiplayerApi
 import com.example.game.multiplayer.MultiplayerMenuScreen
@@ -46,6 +47,9 @@ private var json: Json = Json { ignoreUnknownKeys = true; encodeDefaults = true 
 class MainActivity : GameActivity() {
 
     private val serverUrl = "http://172.20.10.5:3000"
+
+    // Ad Manager for showing interstitial ads
+    private lateinit var adManager: AdManager
 
     // Shared AuthRepository for the entire application
     private val authRepository: AuthRepository by lazy {
@@ -86,6 +90,10 @@ class MainActivity : GameActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Initialize Ad Manager
+        adManager = AdManager(this)
+        adManager.initialize()
 
         viewModel.initialize(this)
 
@@ -161,6 +169,25 @@ class MainActivity : GameActivity() {
 
         startActivity(Intent.createChooser(shareIntent, "Share Invitation"))
     }
+
+    /**
+     * Show an interstitial ad (called when player dies)
+     */
+    fun showGameOverAd(onDismissed: (() -> Unit)? = null) {
+        adManager.showInterstitialAd(this, onDismissed)
+    }
+
+    /**
+     * Show a rewarded ad (called from shop to earn coins)
+     */
+    fun showRewardedAd(onRewardEarned: ((Int) -> Unit)? = null) {
+        adManager.showRewardedAd(this, onRewardEarned)
+    }
+
+    /**
+     * Check if a rewarded ad is ready
+     */
+    fun isRewardedAdReady(): Boolean = adManager.isRewardedAdReady()
 
     @Composable
     fun LoginScreen() {
@@ -361,6 +388,18 @@ class MainActivity : GameActivity() {
 
         // Game Over Screen Overlay
         if (!isPlayerAlive) {
+            // Track if we've already shown the ad for this death
+            var hasShownAd by remember { mutableStateOf(false) }
+            val activity = this@MainActivity
+
+            // Show ad automatically when player dies (only once per death)
+            LaunchedEffect(Unit) {
+                if (!hasShownAd) {
+                    hasShownAd = true
+                    activity.showGameOverAd()
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -491,8 +530,64 @@ class MainActivity : GameActivity() {
     fun ShopScreen(coins: Int) {
         Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)).padding(bottom = 80.dp)) {
             val ctx = this@MainActivity
+            val scope = rememberCoroutineScope()
+            val isRewardedAdReady by adManager.isRewardedAdLoaded.collectAsState()
+
             Column(modifier = Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("SHOP", color = Color.White, fontSize = 32.sp, modifier = Modifier.padding(bottom = 20.dp))
+
+                // Watch Ad for Coins button
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF9C27B0))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            "🎬 FREE COINS!",
+                            color = Color.White,
+                            fontSize = 20.sp,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            "Watch a short video to earn ${com.example.game.ads.AdManager.REWARD_COINS} coins",
+                            color = Color.White.copy(alpha = 0.8f),
+                            fontSize = 14.sp
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = {
+                                ctx.showRewardedAd { rewardCoins ->
+                                    // Add coins to the player's balance
+                                    scope.launch {
+                                        viewModel.addCoins(rewardCoins, ctx)
+                                    }
+                                }
+                            },
+                            enabled = isRewardedAdReady,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFFFD700),
+                                disabledContainerColor = Color.Gray
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                if (isRewardedAdReady) "📺 Watch Ad (+${com.example.game.ads.AdManager.REWARD_COINS} Coins)"
+                                else "Loading Ad...",
+                                color = if (isRewardedAdReady) Color.Black else Color.White,
+                                fontSize = 16.sp
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Items for purchase
                 viewModel.itemsList.filter { !it.isOwned.value }.forEach { item ->
                     Button(onClick = { if (coins >= item.price) viewModel.handlePurchase(item, ctx) }, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                         Text("${item.name} (${item.price} Coins)")

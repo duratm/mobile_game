@@ -347,6 +347,45 @@ class GameViewModel(
     }
 
     /**
+     * Add coins to the player's balance (used for ad rewards)
+     */
+    fun addCoins(amount: Int, context: Context) {
+        viewModelScope.launch {
+            if (NativeBridge.isEngineReady()) {
+                val currentCoins = NativeBridge.getCoinsNative()
+                val newCoins = currentCoins + amount
+
+                // Update locally
+                NativeBridge.setCoinsNative(newCoins)
+                coins = newCoins
+
+                // Sync with server if authenticated
+                if (isAuthenticated && authToken != null) {
+                    try {
+                        api.syncState(
+                            "Bearer $authToken",
+                            GameState(
+                                coins = newCoins,
+                                multiplier = NativeBridge.getMultiplierNative(),
+                                ownedItems = itemsList.filter { it.isOwned.value }.map { it.id },
+                                activeSkinId = activeSkinId,
+                                activeUpgradeId = activeUpgradeId
+                            )
+                        )
+                    } catch (e: Exception) {
+                        Log.e("GameVM", "Failed to sync ad reward coins", e)
+                    }
+                }
+
+                // Persist locally
+                persistState(context, newCoins, NativeBridge.getMultiplierNative())
+
+                Log.d("GameVM", "Added $amount coins from ad reward. New balance: $newCoins")
+            }
+        }
+    }
+
+    /**
      * Sign in with Google (interactive)
      */
     fun signIn(context: Context, isSilent: Boolean = false) {

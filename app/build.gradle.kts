@@ -78,6 +78,9 @@ dependencies {
     // DataStore for local persistence
     implementation("androidx.datastore:datastore-preferences:1.1.1")
 
+    // Google Mobile Ads SDK
+    implementation("com.google.android.gms:play-services-ads:23.0.0")
+
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
